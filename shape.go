@@ -822,8 +822,15 @@ func (s ShaclDocument) GetVRProperty(p *PropertyShape, ep endpoint, targetsFromP
 	// fmt.Println("Computing needed Table")
 
 	targetQueries := TargetsToQueries(targets)
+
+	allTargets := GetTableForLogicalConstraints(ep, nil, "", targetQueries)
+
 	neededTableBeforeCheck := GetTableForLogicalConstraints(ep, p.path, p.GetQualName(), targetQueries)
 
+	allNeededTable, ok := allTargets.(*GroupedTable[rdf.Term])
+	if !ok {
+		log.Panicln("Received non-grouped table from GetTableForLogicalConstraints")
+	}
 	neededTable, ok := neededTableBeforeCheck.(*GroupedTable[rdf.Term])
 	if !ok {
 		log.Panicln("Received non-grouped table from GetTableForLogicalConstraints")
@@ -1018,7 +1025,8 @@ func (s ShaclDocument) GetVRProperty(p *PropertyShape, ep endpoint, targetsFromP
 	// fmt.Println("Computing Logical VRs for QUALIFIED")
 
 	// Qualified
-	for target := range neededTable.IterTargets() {
+	for target := range allNeededTable.IterTargets() {
+
 		for k := range p.shape.qualifiedShapes {
 			currQS := p.shape.qualifiedShapes[k]
 			values := neededTable.GetGroupOfTarget(target, 1)

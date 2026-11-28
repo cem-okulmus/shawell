@@ -808,6 +808,44 @@ func TestXoneReport(t *testing.T) {
 	}
 }
 
+// TestQualifiedMinCountWithoutValues: a focus node without any value on the path violates sh:qualifiedMinCount 1,
+// and the report must say so (known bug AD). Validation found the target invalid, but the report had no
+// result for it: the mismatch guard panicked, or, with another violation in the document (sheval's nstrat1),
+// the report silently missed the target. The recursive case reads the qualified shape negatively, as nstrat1
+// does: S holds at n0, whose only value n1 does not conform to S, and fails at n1, which has no value.
+func TestQualifiedMinCountWithoutValues(t *testing.T) {
+	ep := startTestOxigraph(t)
+	cases := []struct{ name, turtle string }{
+		{"non-recursive", `ex:S a sh:NodeShape ; sh:targetNode ex:n0 , ex:n1 ;
+		     sh:property [ sh:path ex:p ; sh:qualifiedValueShape [ sh:hasValue ex:a ] ; sh:qualifiedMinCount 1 ] .
+		   ex:n0 ex:p ex:a .`},
+		{"recursive", `ex:S a sh:NodeShape ; sh:targetNode ex:n0 , ex:n1 ;
+		     sh:property [ sh:path ex:p ; sh:qualifiedValueShape [ sh:not [ sh:node ex:S ] ] ; sh:qualifiedMinCount 1 ] .
+		   ex:n0 ex:p ex:n1 .`},
+	}
+	for i, c := range cases {
+		for j, forceLP := range []bool{false, true} {
+			path := map[bool]string{false: "unwinding", true: "logic-program"}[forceLP]
+			t.Run(c.name+"/"+path, func(t *testing.T) {
+				graphName := fmt.Sprintf("<urn:qualified-min-without-values:%d:%d>", i, j)
+				g := loadTurtle(t, ep, graphName, recPrefixes+c.turtle)
+				report, err := shawellReport(g, ep, graphName, forceLP)
+				if err != nil {
+					t.Fatalf("panic: %v", err)
+				}
+				var got []string
+				for _, r := range report.results {
+					got = append(got, strings.TrimPrefix(r.focusNode.RawValue(), fzNS))
+				}
+				sort.Strings(got)
+				if strings.Join(got, " ") != "n1" || report.conforms {
+					t.Errorf("results for focus nodes %q (conforms %v), expected one for n1", got, report.conforms)
+				}
+			})
+		}
+	}
+}
+
 // TestAnd checks that sh:and requires each value node to conform to all of the listed shapes (known
 // bug K: from the second shape on, the unwinding path read an ungrouped table and dropped every target).
 func TestAnd(t *testing.T) {
