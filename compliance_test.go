@@ -447,15 +447,15 @@ func TestLPMatchesUnwindingOxigraph(t *testing.T) {
 	green.Println("Logic Program and Unwinding produce _exactly_ same result (Oxigraph).")
 }
 
-// TestComplianceStableOxigraph runs the SHACL Test Suite Core in both stable modes, with and without forceLP
-// (phase 5, step 5 of stable_semantics_plan.md). None of its documents is recursive through negation, so each
-// has a single stable model, and every result must match the well-founded run without forceLP. The documents
-// hold data and shapes in one graph, so the stable domain includes the shapes' nodes; that changes nothing
-// for such documents either.
+// TestComplianceStableOxigraph runs the SHACL Test Suite Core in the four 2-valued modes, with and without forceLP
+// (phase 5, step 5 of stable_semantics_plan.md, and phase S4.6 of supported_semantics_plan.md). None of its
+// documents is recursive, so each has a single stable model, which is also its only supported model, and every
+// result must match the well-founded run without forceLP. The documents hold data and shapes in one graph, so the
+// domain of these modes includes the shapes' nodes; that changes nothing for such documents either.
 func TestComplianceStableOxigraph(t *testing.T) {
 	earl := ComplianceOxigraph(t, false)
 	reference := earl.String()
-	for _, semantics := range []Semantics{StableBrave{}, StableCautious{}} {
+	for _, semantics := range []Semantics{StableBrave{}, StableCautious{}, SupportedBrave{}, SupportedCautious{}} {
 		for _, forceLP := range []bool{false, true} {
 			earl := ComplianceOxigraphSemantics(t, forceLP, semantics)
 			if got := earl.String(); got != reference {

@@ -1268,7 +1268,7 @@ func (v StringBasedConstraint) SparqlBody(obj string, path PropertyPath) (out st
 	switch v.sb {
 	case minLen: // UNIVERSAL PROPERTY
 		if path != nil { // PROPERTY SHAPE
-			inner := fmt.Sprint("FILTER (STRLEN(str(", uniqObj, ")) < ", v.length, ") .")
+			inner := fmt.Sprint("FILTER (  isBlank(", uniqObj, ") || STRLEN(str(", uniqObj, ")) < ", v.length, ") .")
 			out = fmt.Sprint("FILTER NOT EXISTS { ?sub ", path.PropertyString(), " ", uniqObj, " . ", inner, "}")
 		} else { // NODE SHAPE
 			out = fmt.Sprint("FILTER (STRLEN(str(", obj, ")) >= ", v.length, ") .")
@@ -1276,7 +1276,7 @@ func (v StringBasedConstraint) SparqlBody(obj string, path PropertyPath) (out st
 	case maxLen: // UNIVERSAL PROPERTY
 
 		if path != nil { // PROPERTY SHAPE
-			inner := fmt.Sprint("FILTER (STRLEN(str(", uniqObj, ")) > ", v.length, ") .")
+			inner := fmt.Sprint("FILTER (  isBlank(", uniqObj, ") || STRLEN(str(", uniqObj, ")) > ", v.length, ") .")
 			out = fmt.Sprint("FILTER NOT EXISTS { ?sub ", path.PropertyString(), " ", uniqObj, " . ", inner, "}")
 		} else { // NODE SHAPE
 			out = fmt.Sprint("FILTER (STRLEN(str(", obj, ")) <= ", v.length, ") .")

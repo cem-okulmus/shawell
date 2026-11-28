@@ -1456,7 +1456,7 @@ func (s *ShaclDocument) AdoptLPUndefinedAnswers(LPTables []Table[rdf.Term]) {
 // being produced by clingo. Since there is no information on any shape assignment,
 // all targets of every shape are vacuously set to being violated
 // Note: this method assumes that MaterialiseTargets was called before! Will panic otherwise
-func (s ShaclDocument) GetNoModelReport(unknown bool) (out []ValidationResult) {
+func (s ShaclDocument) GetNoModelReport(semantics Semantics, unknown bool) (out []ValidationResult) {
 
 	if !s.materialised {
 		log.Panicln("Cannot call GetNoModelReport before MaterialiseTarget!")
@@ -1486,11 +1486,11 @@ func (s ShaclDocument) GetNoModelReport(unknown bool) (out []ValidationResult) {
 			var component rdf.Term
 
 			if unknown {
-				messageMap["en"] = rdf.NewLiteral("Stable Model Returned Unknown")
-				component = rdf.NewResource(_shawell + "UnknownStableModelConstraintComponent")
+				messageMap["en"] = rdf.NewLiteral(semantics.String() + " returned Unknown")
+				component = rdf.NewResource(_shawell + "UnknownModelConstraintComponent")
 			} else {
-				messageMap["en"] = rdf.NewLiteral("no stable model exists")
-				component = rdf.NewResource(_shawell + "NoStableModelConstraintComponent")
+				messageMap["en"] = rdf.NewLiteral("No model exists under " + semantics.String())
+				component = rdf.NewResource(_shawell + "NoModelConstraintComponent")
 			}
 
 			vr := ValidationResult{

@@ -4,9 +4,12 @@
 # and TestStableModelsFiles checks that this file matches it. Run it with
 #   shawell -l -i -s resources/stable_models/cx8.ttl -m <semantics>
 # Expected verdicts (exit codes):
-#   well-founded     valid (0)
-#   stable-brave     no model (4)
-#   stable-cautious  no model (4)
+#   well-founded        valid (0)
+#   stable-brave        no model (4)
+#   stable-cautious     no model (4)
+#   supported-brave     no model (4)
+#   supported-cautious  no model (4)
+# No positive loop, so supported equals stable.
 
 @prefix : <http://example.org/> .
 @prefix sh: <http://www.w3.org/ns/shacl#> .

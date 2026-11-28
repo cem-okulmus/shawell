@@ -33,6 +33,11 @@ import (
 // Evaluating a constraint with pos and neg set to the lower and upper bound of a three-valued assignment gives
 // its definite truth, and with the bounds swapped its possible truth, so the same evaluator also gives the
 // three-valued semantics of WWW20 Table 3 that section 8 needs.
+//
+// Supported models (supported_semantics_plan.md, phase S4) are the fixpoints of a single step of the immediate
+// consequence operator: A is supported iff step(A, A) = A. The Kripke-Kleene model is the least fixpoint of
+// Fitting's operator, which maps the bounds (T, P) to (step(T, P), step(P, T)). Every supported model lies between
+// its bounds, so supported models are found by trying every assignment of its undefined atoms.
 
 // fzAtom is the atom "node conforms to shape".
 type fzAtom struct {
@@ -245,6 +250,59 @@ func (o *fzOracle) stableModels(T, U fzInterp) ([]fzInterp, bool) {
 
 // enumerate returns the stable models among the assignments that hold base and any subset of free.
 func (o *fzOracle) enumerate(base fzInterp, free []fzAtom) []fzInterp {
+	return o.enumerateWith(base, free, o.isStable)
+}
+
+// step returns the atoms whose constraints hold when positive occurrences read pos and negative ones read neg:
+// one application of the immediate consequence operator.
+func (o *fzOracle) step(pos, neg fzInterp) fzInterp {
+	out := fzInterp{}
+	ref := &fzRef{doc: o.doc, pos: pos, neg: neg}
+	for _, a := range o.atoms {
+		if ref.allHold(a.node, o.doc.shapes[a.shape].cons) {
+			out[a] = true
+		}
+	}
+	return out
+}
+
+// isSupported says whether A is a supported model: an atom is in A iff its constraints hold in A.
+func (o *fzOracle) isSupported(A fzInterp) bool {
+	return o.step(A, A).equal(A)
+}
+
+// kripkeKleene returns the true atoms and the true or undefined atoms of the Kripke-Kleene model.
+func (o *fzOracle) kripkeKleene() (trueAtoms, possible fzInterp) {
+	T, P := fzInterp{}, fzInterp{}
+	for _, a := range o.atoms {
+		P[a] = true
+	}
+	for {
+		T2, P2 := o.step(T, P), o.step(P, T)
+		if T2.equal(T) && P2.equal(P) {
+			return T, P
+		}
+		T, P = T2, P2
+	}
+}
+
+// supportedModels returns the supported models, trying every assignment of the atoms that are undefined in the
+// Kripke-Kleene model. It returns false if there are more than fzMaxUndefined of them.
+func (o *fzOracle) supportedModels(T, P fzInterp) ([]fzInterp, bool) {
+	var undefined []fzAtom
+	for _, a := range o.atoms {
+		if P[a] && !T[a] {
+			undefined = append(undefined, a)
+		}
+	}
+	if len(undefined) > fzMaxUndefined {
+		return nil, false
+	}
+	return o.enumerateWith(T, undefined, o.isSupported), true
+}
+
+// enumerateWith returns the assignments that hold base and any subset of free, and for which isModel holds.
+func (o *fzOracle) enumerateWith(base fzInterp, free []fzAtom, isModel func(fzInterp) bool) []fzInterp {
 	var models []fzInterp
 	for mask := 0; mask < 1<<len(free); mask++ {
 		A := fzInterp{}
@@ -256,7 +314,7 @@ func (o *fzOracle) enumerate(base fzInterp, free []fzAtom) []fzInterp {
 				A[a] = true
 			}
 		}
-		if o.isStable(A) {
+		if isModel(A) {
 			models = append(models, A)
 		}
 	}
@@ -265,7 +323,16 @@ func (o *fzOracle) enumerate(base fzInterp, free []fzAtom) []fzInterp {
 
 // fzVerdicts are the statuses the oracle expects from shawell.
 type fzVerdicts struct {
-	wf, brave, cautious ValidationStatus
+	wf, brave, cautious, supportedBrave, supportedCautious ValidationStatus
+}
+
+// fzStableStats counts, over the documents checkStableDoc is given, what it could not check and how often the
+// semantics differ.
+type fzStableStats struct {
+	skippedStable    int // more than fzMaxUndefined atoms undefined in the well-founded model
+	skippedSupported int // more than fzMaxUndefined atoms undefined in the Kripke-Kleene model
+	notTight         int // documents with a positive cycle of shape references
+	supportedDiffers int // documents whose supported models are not their stable models
 }
 
 func fzStableVerdicts(models []fzInterp, targets []fzAtom) (brave, cautious ValidationStatus) {
@@ -365,6 +432,58 @@ func (d fzDoc) stratified() bool {
 	return true
 }
 
+// tight says whether no cycle of shape references is positive, so that the supported models are the stable
+// ones (Fages 1994). It over-approximates the positive references: every reference except through sh:not counts
+// as positive, including those of sh:xone and of qualified value shapes and their siblings, which occur both
+// ways. So a document it calls tight is tight.
+func (d fzDoc) tight() bool {
+	n := len(d.shapes)
+	positive := make([][]bool, n)
+	for i := range positive {
+		positive[i] = make([]bool, n)
+	}
+	var walk func(i int, cons []fzCons)
+	walk = func(i int, cons []fzCons) {
+		for _, c := range cons {
+			if c.kind != "not" {
+				for _, ref := range c.refs {
+					positive[i][ref] = true
+				}
+			}
+			if c.kind != "property" {
+				continue
+			}
+			walk(i, c.prop.cons)
+			if q := c.prop.qual; q != nil {
+				positive[i][q.ref] = true
+				if q.disjoint {
+					for _, s := range cons {
+						if s.kind == "property" && s.prop.qual != nil {
+							positive[i][s.prop.qual.ref] = true
+						}
+					}
+				}
+			}
+		}
+	}
+	for i, s := range d.shapes {
+		walk(i, s.cons)
+	}
+	for k := 0; k < n; k++ { // transitive closure (Floyd–Warshall)
+		for i := 0; i < n; i++ {
+			for j := 0; j < n; j++ {
+				positive[i][j] = positive[i][j] || (positive[i][k] && positive[k][j])
+			}
+		}
+	}
+	for i := 0; i < n; i++ {
+		if positive[i][i] {
+			return false
+		}
+	}
+	return true
+}
+
 // TestStableOracleAppendixB checks the oracle against the measured "Stable models", "Brave" and "Cautious"
 // columns of Appendix B. The anonymous shapes of the Appendix B documents are named shapes here (S3 and up);
 // they occur only positively, so this does not change the stable models. :a, :b and :z are n0, n1 and n2.
@@ -408,6 +527,79 @@ func TestStableOracleAppendixB(t *testing.T) {
 			if len(models) != c.models || brave != c.brave || cautious != c.cautious {
 				t.Errorf("got %d models, brave %v, cautious %v; want %d, %v, %v",
 					len(models), brave, cautious, c.models, c.brave, c.cautious)
+			}
+			// no case has a positive loop, so its supported models are its stable models
+			if !doc.tight() {
+				t.Error("the document is not tight")
+			}
+			supported, ok := newFzOracle(doc).supportedModels(newFzOracle(doc).kripkeKleene())
+			if !ok {
+				t.Fatal("too many atoms undefined in the Kripke-Kleene model")
+			}
+			if got, want := fzDescribeModels(supported), fzDescribeModels(models); !slices.Equal(got, want) {
+				t.Errorf("supported models %q, stable models %q", got, want)
+			}
+		})
+	}
+}
+
+// TestSupportedOracle checks the oracle's supported models on documents with positive loops: the sx cases of
+// TestStableModels (section 5 of supported_semantics_plan.md) and sheval's bsep1. The anonymous shape of sx2's
+// sh:or is the named shape S2. Property shapes are not shapes of the oracle, so their atoms are not counted.
+// :a is n0, and the data is :a :p :a.
+func TestSupportedOracle(t *testing.T) {
+	u := fzUniverse{iris: []string{"n0"}}
+	p := map[string][][2]string{"p": {{"n0", "n0"}}}
+	allValues := func(ref int) fzCons { // sh:property [ sh:path :p ; sh:node ref ]
+		return fzCons{kind: "property", prop: &fzProp{pred: "p", minCount: -1, maxCount: -1,
+			cons: []fzCons{{kind: "node", refs: []int{ref}}}}}
+	}
+	someValue := func(ref int) fzCons { // sh:property [ sh:path :p ; sh:qualifiedValueShape ref ; sh:qualifiedMinCount 1 ]
+		return fzCons{kind: "property", prop: &fzProp{pred: "p", minCount: -1, maxCount: -1,
+			qual: &fzQual{ref: ref, min: 1, max: -1}}}
+	}
+	target := func(cons ...fzCons) fzShape { return fzShape{cons: cons, targetNodes: []string{"n0"}} }
+	plain := func(cons ...fzCons) fzShape { return fzShape{cons: cons} }
+
+	cases := []struct {
+		name                              string
+		shapes                            []fzShape
+		stable                            int
+		supported                         []string
+		supportedBrave, supportedCautious ValidationStatus
+	}{
+		{"sx1", []fzShape{target(allValues(0))}, 1, []string{"", "S0@n0"}, Valid, Invalid},
+		{"sx2", []fzShape{target(allValues(0)), plain(fzCons{kind: "or", refs: []int{2, 0}}),
+			plain(fzCons{kind: "not", refs: []int{1}})}, 0, []string{"S0@n0 S1@n0"}, Valid, Valid},
+		{"sx3", []fzShape{target(fzCons{kind: "not", refs: []int{1}}), plain(allValues(1))}, 1,
+			[]string{"S0@n0", "S1@n0"}, Valid, Invalid},
+		{"bsep1", []fzShape{target(someValue(0))}, 1, []string{"", "S0@n0"}, Valid, Invalid},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			doc := fzDoc{shapes: c.shapes, edges: p, types: map[string][]string{}, universe: u}
+			o := newFzOracle(doc)
+			if doc.tight() {
+				t.Error("the document is tight, though it has a positive loop")
+			}
+			stable := o.mustModels(t)
+			supported, ok := o.supportedModels(o.kripkeKleene())
+			if !ok {
+				t.Fatal("too many atoms undefined in the Kripke-Kleene model")
+			}
+			brave, cautious := fzStableVerdicts(supported, doc.targetAtoms())
+			if got := fzDescribeModels(supported); !slices.Equal(got, c.supported) || brave != c.supportedBrave ||
+				cautious != c.supportedCautious {
+				t.Errorf("got supported models %q, brave %v, cautious %v; want %q, %v, %v",
+					got, brave, cautious, c.supported, c.supportedBrave, c.supportedCautious)
+			}
+			if len(stable) != c.stable {
+				t.Errorf("got %d stable models, want %d", len(stable), c.stable)
+			}
+			for _, m := range stable {
+				if !o.isSupported(m) {
+					t.Errorf("stable model %q is not supported", fzDescribeModels([]fzInterp{m}))
+				}
 			}
 		})
 	}
@@ -469,18 +661,22 @@ func fzRunShawell(shapes *rdf.Graph, ep *SparqlEndpoint, graphName string, seman
 	return answerShacl(ep, doc, config{silent: true, forceLP: forceLP, semantics: semantics}), nil
 }
 
-// fzStableLP returns the logic program that the stable modes solve for the document, the predicate of each
-// named shape (S0, S1, …), and the constants of the program with the terms they stand for. A panic is returned
-// as err.
-func fzStableLP(shapes *rdf.Graph, ep *SparqlEndpoint, graphName string) (program string, predicates map[string]int,
-	constants map[string]rdf.Term, err any) {
+// fzStableLP returns the logic program that a 2-valued semantics solves for the document (completed for the
+// supported modes), the predicate of each named shape (S0, S1, …), and the constants of the program with the
+// terms they stand for. A panic is returned as err.
+func fzStableLP(shapes *rdf.Graph, ep *SparqlEndpoint, graphName string, semantics Semantics) (program string,
+	predicates map[string]int, constants map[string]rdf.Term, err any) {
 	defer func() { err = recover() }()
 	renameMap = make(map[rdf.Term]string)
 	reverseMap = make(map[string]rdf.Term)
-	doc := GetShaclDocument(shapes, graphName, false, StableBrave{})
+	doc := GetShaclDocument(shapes, graphName, false, semantics)
 	activeDoc = &doc
 	doc.AllCondAnswers(ep)
-	program = doc.GetAllLPs().String()
+	lp := doc.GetAllLPs()
+	if semantics.supported() {
+		lp = lp.completion(doc.shapePredicates())
+	}
+	program = lp.String()
 
 	predicates = map[string]int{}
 	for iri, shape := range doc.shapeNames {
@@ -617,6 +813,11 @@ func fzDescribeModels(models []fzInterp) []string {
 //     stratified document has the same verdict in all three modes;
 //   - step 4: that clingo and DLV find the same stable models of shawell's program, and as many as the oracle.
 //
+// The supported modes get the same checks (phase S4.5 of supported_semantics_plan.md): the verdicts, and the
+// models of the completed program against the oracle's supported models. On top, the Kripke-Kleene model bounds
+// every supported model (against a brute force on small documents) and is no more precise than the well-founded
+// model, every stable model is supported, and a tight document has no other supported models.
+//
 // Data and shapes go into separate graphs, as without --dataIncluded. Set SHAWELL_FUZZ=<n> to run more seeds.
 func TestDifferentialStable(t *testing.T) {
 	ep := startTestOxigraph(t)
@@ -631,7 +832,8 @@ func TestDifferentialStable(t *testing.T) {
 		runs = n
 	}
 
-	var skippedEnumeration, skippedNoData, recursiveDocs, stratifiedRecursive int
+	var stats fzStableStats
+	var skippedNoData, recursiveDocs, stratifiedRecursive int
 	for seed := 1; seed <= runs; seed++ {
 		for _, kind := range []string{"recursive", "non-recursive"} {
 			t.Run(fmt.Sprint(kind, "/seed", seed), func(t *testing.T) {
@@ -646,7 +848,7 @@ func TestDifferentialStable(t *testing.T) {
 					return
 				}
 				problems := checkStableDoc(t, ep, clingo, doc, fmt.Sprintf("<urn:stable-fuzz:%s:%d>", kind, seed),
-					&skippedEnumeration)
+					&stats)
 				if kind == "recursive" && !doc.stratified() {
 					recursiveDocs++
 				} else if kind == "recursive" {
@@ -660,12 +862,14 @@ func TestDifferentialStable(t *testing.T) {
 		}
 	}
 	t.Logf("%d seeds: %d recursive documents with a cycle through negation, %d stratified; stable models not "+
-		"enumerated for %d documents (more than %d undefined atoms); %d documents without data skipped (bug W)",
-		runs, recursiveDocs, stratifiedRecursive, skippedEnumeration, fzMaxUndefined, skippedNoData)
+		"enumerated for %d documents, supported models for %d (more than %d undefined atoms); %d documents with "+
+		"a positive cycle, %d whose supported models differ from the stable ones; %d documents without data "+
+		"skipped (bug W)", runs, recursiveDocs, stratifiedRecursive, stats.skippedStable, stats.skippedSupported,
+		fzMaxUndefined, stats.notTight, stats.supportedDiffers, skippedNoData)
 }
 
 // checkStableDoc runs the checks of TestDifferentialStable on one document and returns the problems found.
-func checkStableDoc(t *testing.T, ep *SparqlEndpoint, clingo []string, doc fzDoc, graphName string, skipped *int) []string {
+func checkStableDoc(t *testing.T, ep *SparqlEndpoint, clingo []string, doc fzDoc, graphName string, stats *fzStableStats) []string {
 	t.Helper()
 	data := loadTurtle(t, ep, graphName, doc.dataTurtle())
 	_ = data
@@ -682,7 +886,7 @@ func checkStableDoc(t *testing.T, ep *SparqlEndpoint, clingo []string, doc fzDoc
 	// the oracle itself (step 3)
 	models, enumerated := o.stableModels(T, U)
 	if !enumerated {
-		*skipped++
+		stats.skippedStable++
 	}
 	if enumerated && len(o.atoms) <= 16 {
 		all := o.enumerate(fzInterp{}, o.atoms)
@@ -704,6 +908,45 @@ func checkStableDoc(t *testing.T, ep *SparqlEndpoint, clingo []string, doc fzDoc
 		problems = append(problems, "oracle: stratified document with a partial well-founded model")
 	}
 
+	// the supported oracle (phase S4.5)
+	KT, KP := o.kripkeKleene()
+	supported, supEnumerated := o.supportedModels(KT, KP)
+	if !supEnumerated {
+		stats.skippedSupported++
+	}
+	if !doc.tight() {
+		stats.notTight++
+	}
+	if !KT.subset(T) || !U.subset(KP) {
+		problems = append(problems, "oracle: the Kripke-Kleene model is more precise than the well-founded model")
+	}
+	if supEnumerated && len(o.atoms) <= 16 {
+		all := o.enumerateWith(fzInterp{}, o.atoms, o.isSupported)
+		if len(all) != len(supported) {
+			problems = append(problems, fmt.Sprintf("oracle: %d supported models by brute force, %d from the Kripke-Kleene model",
+				len(all), len(supported)))
+		}
+		for _, m := range all {
+			if !KT.subset(m) || !m.subset(KP) {
+				problems = append(problems, "oracle: a supported model outside the bounds of the Kripke-Kleene model")
+			}
+		}
+	}
+	for _, m := range models {
+		if !o.isSupported(m) {
+			problems = append(problems, fmt.Sprintf("oracle: stable model %q is not supported", fzDescribeModels([]fzInterp{m})))
+		}
+	}
+	if enumerated && supEnumerated {
+		if sameModels := slices.Equal(fzDescribeModels(models), fzDescribeModels(supported)); !sameModels {
+			stats.supportedDiffers++
+			if doc.tight() {
+				problems = append(problems, fmt.Sprintf("oracle: tight document with stable models %q and supported models %q",
+					fzDescribeModels(models), fzDescribeModels(supported)))
+			}
+		}
+	}
+
 	// well-founded (step 2)
 	wantInvalid := wfInvalid(T, targets)
 	want := fzVerdicts{wf: Valid}
@@ -721,7 +964,7 @@ func checkStableDoc(t *testing.T, ep *SparqlEndpoint, clingo []string, doc fzDoc
 		}
 	}
 
-	// stable modes (step 2), and stratified documents (step 3)
+	// 2-valued modes (step 2), and stratified documents (step 3)
 	semantics := []Semantics{WellFounded{}}
 	if enumerated {
 		want.brave, want.cautious = fzStableVerdicts(models, targets)
@@ -731,8 +974,14 @@ func checkStableDoc(t *testing.T, ep *SparqlEndpoint, clingo []string, doc fzDoc
 				want.wf, want.brave, want.cautious))
 		}
 	}
+	if supEnumerated {
+		want.supportedBrave, want.supportedCautious = fzStableVerdicts(supported, targets)
+		semantics = append(semantics, SupportedBrave{}, SupportedCautious{})
+	}
 	for _, sem := range semantics {
-		expected := map[Semantics]ValidationStatus{WellFounded{}: want.wf, StableBrave{}: want.brave, StableCautious{}: want.cautious}[sem]
+		expected := map[Semantics]ValidationStatus{WellFounded{}: want.wf, StableBrave{}: want.brave,
+			StableCautious{}: want.cautious, SupportedBrave{}: want.supportedBrave,
+			SupportedCautious{}: want.supportedCautious}[sem]
 		for _, forceLP := range []bool{false, true} {
 			path := sem.String() + map[bool]string{false: "", true: " with forceLP"}[forceLP]
 			report, err := fzRunShawell(shapes, ep, graphName, sem, forceLP)
@@ -750,33 +999,36 @@ func checkStableDoc(t *testing.T, ep *SparqlEndpoint, clingo []string, doc fzDoc
 	}
 
 	// clingo against DLV, and both against the oracle (step 4). Projected onto the named shapes, the stable
-	// models of shawell's program must be exactly the oracle's: this also compares the domains.
-	if enumerated {
-		program, predicates, constants, err := fzStableLP(shapes, ep, graphName)
+	// models of shawell's program must be exactly the oracle's: this also compares the domains. Likewise for the
+	// completed program and the oracle's supported models.
+	compareModels := func(semantics Semantics, kind string, oracleModels []fzInterp) {
+		program, predicates, constants, err := fzStableLP(shapes, ep, graphName, semantics)
 		if err != nil {
-			problems = append(problems, fmt.Sprintf("stable logic program: panic: %v", err))
-		} else {
-			fromDLV, fromClingo := lpModels(t, clingo, program)
-			if !slices.Equal(fromDLV, fromClingo) {
-				problems = append(problems, fmt.Sprintf("DLV and clingo find different stable models (%d and %d)\nprogram:\n%s",
-					len(fromDLV), len(fromClingo), program))
-			}
-			want := fzDescribeModels(models)
-			matched := false
-			got := []string{"(no mapping of the blank nodes)"}
-			for _, blanks := range fzBlankMappings(constants, doc) {
-				projected, ok := fzProject(fromClingo, predicates, constants, blanks)
-				if ok && slices.Equal(projected, want) {
-					matched = true
-					break
-				}
-				got = projected
-			}
-			if !matched {
-				problems = append(problems, fmt.Sprintf("the stable models of shawell's program differ from the oracle's"+
-					"\n\t  shawell: %q\n\t  oracle:  %q\nprogram:\n%s", got, want, DecodedString(program)))
-			}
+			problems = append(problems, fmt.Sprintf("%s logic program: panic: %v", kind, err))
+			return
 		}
+		fromDLV, fromClingo := lpModels(t, clingo, program)
+		if !slices.Equal(fromDLV, fromClingo) {
+			problems = append(problems, fmt.Sprintf("DLV and clingo find different %s models (%d and %d)\nprogram:\n%s",
+				kind, len(fromDLV), len(fromClingo), program))
+		}
+		want := fzDescribeModels(oracleModels)
+		got := []string{"(no mapping of the blank nodes)"}
+		for _, blanks := range fzBlankMappings(constants, doc) {
+			projected, ok := fzProject(fromClingo, predicates, constants, blanks)
+			if ok && slices.Equal(projected, want) {
+				return
+			}
+			got = projected
+		}
+		problems = append(problems, fmt.Sprintf("the %s models of shawell's program differ from the oracle's"+
+			"\n\t  shawell: %q\n\t  oracle:  %q\nprogram:\n%s", kind, got, want, DecodedString(program)))
+	}
+	if enumerated {
+		compareModels(StableBrave{}, "stable", models)
+	}
+	if supEnumerated {
+		compareModels(SupportedBrave{}, "supported", supported)
 	}
 	return problems
 }
@@ -835,14 +1087,14 @@ func TestDifferentialStablePolarity(t *testing.T) {
 			},
 		},
 	}
-	var skipped int
+	var stats fzStableStats
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			doc := fzDoc{shapes: c.shapes, edges: edges, types: map[string][]string{}, universe: u}
 			if brave, _ := fzStableVerdicts(newFzOracle(doc).mustModels(t), doc.targetAtoms()); brave != Invalid {
 				t.Fatalf("the oracle says %v, but the document is invalid", brave)
 			}
-			if problems := checkStableDoc(t, ep, clingo, doc, "<urn:stable-polarity:"+c.name+">", &skipped); len(problems) > 0 {
+			if problems := checkStableDoc(t, ep, clingo, doc, "<urn:stable-polarity:"+c.name+">", &stats); len(problems) > 0 {
 				t.Errorf("%s\n\tshapes:\n%s", strings.Join(problems, "\n\t"), doc.shapesBody())
 			}
 		})

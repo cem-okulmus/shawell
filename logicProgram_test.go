@@ -905,6 +905,83 @@ func TestLanguageIn(t *testing.T) {
 	}
 }
 
+// TestStringLengthBlankValues: a blank value node violates sh:minLength and sh:maxLength (known bug AC).
+// The property-shape filter tested STRLEN(str(?x)), which is an error for a blank node, so the blank value
+// never counted as a violation, while the report query found it. The node-shape cases check the other
+// direction: there the filter selects the conforming nodes, so a blank focus node must not pass it.
+func TestStringLengthBlankValues(t *testing.T) {
+	ep := startTestOxigraph(t)
+
+	cases := []invalidTargetsCase{
+		{
+			// n0 has a long value, n1 a blank one, n2 both
+			name: "property-shape-minLength",
+			turtle: `ex:S a sh:NodeShape ; sh:targetNode ex:n0 , ex:n1 , ex:n2 ;
+			           sh:property [ sh:path ex:p ; sh:minLength 2 ] .
+			         ex:n0 ex:p "abc" . ex:n1 ex:p [] . ex:n2 ex:p "abc" , [] .`,
+			invalid: "S={n1,n2}",
+		},
+		{
+			name: "property-shape-maxLength",
+			turtle: `ex:S a sh:NodeShape ; sh:targetNode ex:n0 , ex:n1 , ex:n2 ;
+			           sh:property [ sh:path ex:p ; sh:maxLength 100 ] .
+			         ex:n0 ex:p "abc" . ex:n1 ex:p [] . ex:n2 ex:p "abc" , [] .`,
+			invalid: "S={n1,n2}",
+		},
+	}
+
+	for i, c := range cases {
+		for _, forceLP := range []bool{false, true} {
+			path := map[bool]string{false: "unwinding", true: "logic-program"}[forceLP]
+			t.Run(c.name+"/"+path, func(t *testing.T) {
+				graphName := fmt.Sprintf("<urn:stringLengthBlank:%d>", i)
+				g := loadTurtle(t, ep, graphName, recPrefixes+c.turtle)
+
+				res, invalid, err := shawellInvalid(g, ep, graphName, forceLP)
+				if err != nil {
+					t.Fatalf("panic: %v", err)
+				}
+				if got := describeInvalid(invalid); got != c.invalid {
+					t.Errorf("invalid targets %q, expected %q", got, c.invalid)
+				}
+				if res != (c.invalid == "") {
+					t.Errorf("verdict %v, expected %v", res, c.invalid == "")
+				}
+			})
+		}
+	}
+
+	// node shapes: the targets are the objects of ex:p, a long literal, a short one and a blank node. The blank
+	// node's label is not known in advance, so the check counts the invalid targets.
+	for i, c := range []struct{ name, constraint string }{
+		{"node-shape-minLength", "sh:minLength 2"},
+		{"node-shape-maxLength", "sh:maxLength 2"},
+	} {
+		for _, forceLP := range []bool{false, true} {
+			path := map[bool]string{false: "unwinding", true: "logic-program"}[forceLP]
+			t.Run(c.name+"/"+path, func(t *testing.T) {
+				graphName := fmt.Sprintf("<urn:stringLengthBlankNode:%d>", i)
+				g := loadTurtle(t, ep, graphName, recPrefixes+`ex:S a sh:NodeShape ; sh:targetObjectsOf ex:p ; `+
+					c.constraint+` . ex:n0 ex:p "ab" , "abc" , "a" , [] .`)
+
+				res, invalid, err := shawellInvalid(g, ep, graphName, forceLP)
+				if err != nil {
+					t.Fatalf("panic: %v", err)
+				}
+				// "ab" passes both; "a" fails minLength 2, "abc" fails maxLength 2; the blank node fails both
+				wantLiteral := map[string]string{"node-shape-minLength": "a", "node-shape-maxLength": "abc"}[c.name]
+				nodes := invalid["S"]
+				if len(nodes) != 2 || !nodes[wantLiteral] || nodes["ab"] {
+					t.Errorf("invalid targets %s, expected %q and the blank node", describeInvalid(invalid), wantLiteral)
+				}
+				if res {
+					t.Error("verdict valid, expected invalid")
+				}
+			})
+		}
+	}
+}
+
 // TestDatatype checks sh:datatype on property and node shapes, including the validation report.
 // The documents do not declare xsd:, and datatypes are written as full IRIs (known bug M: the report
 // query used the prefixed name xsd:string, which made the query invalid without that prefix). IRIs

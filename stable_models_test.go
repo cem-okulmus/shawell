@@ -3,17 +3,24 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
 	"testing"
+
+	rdf "github.com/cem-okulmus/rdf2go-1"
 )
 
 // Appendix B of stable_semantics_plan.md as a table test, together with edge cases of the cautious rework and of
-// phase 4. Each case gives the expected status and validation report under well-founded, brave and cautious
-// semantics. Under well-founded an undefined target counts as a violation, so a case whose target is undefined is
-// invalid. Every document here is recursive, so the stable modes go through the clingo calls of answerShacl, and
-// the stable verdicts are those of the "Stable models", "Brave" and "Cautious" columns of Appendix B.
+// phase 4, and the positive-loop cases of section 5 of supported_semantics_plan.md. Each case gives the expected
+// status and validation report under well-founded semantics and in the four 2-valued modes. Under well-founded an
+// undefined target counts as a violation, so a case whose target is undefined is invalid. Every document here is
+// recursive, so the 2-valued modes go through the clingo calls of answerShacl, and the stable verdicts are those of
+// the "Stable models", "Brave" and "Cautious" columns of Appendix B.
+//
+// Supported and stable models differ only through positive loops of the ground program. A case without one gives
+// no supported expectations: they are then those of stable. The sx cases have positive loops and give their own.
 //
 // A report is written as the sorted results "Shape@node", one per result, separated by spaces; "" is the empty
 // report. Where several models can decide the verdict, the report depends on which one clingo returns (phase 4,
@@ -43,6 +50,32 @@ type stableModelsCase struct {
 	wf       stableModelsExpectation
 	brave    stableModelsExpectation
 	cautious stableModelsExpectation
+
+	// nil if the ground program has no positive loop, so that supported equals stable
+	supportedBrave, supportedCautious *stableModelsExpectation
+}
+
+// modes returns the semantics to run a case in, each with its expected outcome.
+func (c stableModelsCase) modes() []stableModelsMode {
+	supBrave, supCautious := c.brave, c.cautious
+	if c.supportedBrave != nil {
+		supBrave = *c.supportedBrave
+	}
+	if c.supportedCautious != nil {
+		supCautious = *c.supportedCautious
+	}
+	return []stableModelsMode{
+		{WellFounded{}, c.wf},
+		{StableBrave{}, c.brave},
+		{StableCautious{}, c.cautious},
+		{SupportedBrave{}, supBrave},
+		{SupportedCautious{}, supCautious},
+	}
+}
+
+type stableModelsMode struct {
+	semantics Semantics
+	want      stableModelsExpectation
 }
 
 var stableModelsCases = []stableModelsCase{
@@ -169,14 +202,68 @@ var stableModelsCases = []stableModelsCase{
 		brave:    stableModelsExpectation{NoModel, ""},
 		cautious: stableModelsExpectation{NoModel, ""},
 	},
+
+	// Positive loops (section 5 of supported_semantics_plan.md). The data :a :p :a makes the domain {:a}. A
+	// failing property shape is reported with itself, a blank node "_", as source shape.
+	{
+		// supported models {} and {S(a), P(a)}; the only stable model is {}
+		name:              "sx1 positive self-loop at the target",
+		data:              `:a :p :a .`,
+		shapes:            `:S a sh:NodeShape ; sh:targetNode :a ; sh:property [ sh:path :p ; sh:node :S ] .`,
+		wf:                stableModelsExpectation{Invalid, "_@a"},
+		brave:             stableModelsExpectation{Invalid, "_@a"},
+		cautious:          stableModelsExpectation{Invalid, "_@a"},
+		supportedBrave:    &stableModelsExpectation{Valid, ""},
+		supportedCautious: &stableModelsExpectation{Invalid, "_@a"},
+	},
+	{
+		// no stable model: A(a) is unfounded, so K(a) is an odd loop; one supported model {A(a), P(a), K(a)}
+		name: "sx2 a positive loop is the only way out of an odd loop",
+		data: `:a :p :a .`,
+		shapes: `:A a sh:NodeShape ; sh:targetNode :a ; sh:property [ sh:path :p ; sh:node :A ] .
+:K a sh:NodeShape ; sh:or ( [ sh:not :K ] :A ) .`,
+		wf:                stableModelsExpectation{Invalid, "_@a"},
+		brave:             stableModelsExpectation{NoModel, "A@a"},
+		cautious:          stableModelsExpectation{NoModel, "A@a"},
+		supportedBrave:    &stableModelsExpectation{Valid, ""},
+		supportedCautious: &stableModelsExpectation{Valid, ""},
+	},
+	{
+		// stable model {S(a)}; supported models {S(a)} and {B(a), P(a)}
+		name: "sx3 the unfounded model of an untargeted shape breaks cautious",
+		data: `:a :p :a .`,
+		shapes: `:S a sh:NodeShape ; sh:targetNode :a ; sh:not :B .
+:B a sh:NodeShape ; sh:property [ sh:path :p ; sh:node :B ] .`,
+		wf:                stableModelsExpectation{Valid, ""},
+		brave:             stableModelsExpectation{Valid, ""},
+		cautious:          stableModelsExpectation{Valid, ""},
+		supportedBrave:    &stableModelsExpectation{Valid, ""},
+		supportedCautious: &stableModelsExpectation{Invalid, "S@a"},
+	},
+
+	// Known bug AB: TableToLP gave a property shape the rule P(x) :- P(x) next to its value check. Here the value
+	// check of P at :a needs S at :b, which fails sh:in, so P and S fail at :a in every semantics. The extra rule
+	// let the supported modes guess P(a) true.
+	{
+		name:     "AB property shape whose value check fails",
+		data:     `:a :p :b .`,
+		shapes:   `:S a sh:NodeShape ; sh:targetNode :a ; sh:in ( :a ) ; sh:property [ sh:path :p ; sh:node :S ] .`,
+		wf:       stableModelsExpectation{Invalid, "_@a"},
+		brave:    stableModelsExpectation{Invalid, "_@a"},
+		cautious: stableModelsExpectation{Invalid, "_@a"},
+	},
 }
 
 // describeReport writes the results of a report as sorted "Shape@node" entries, with the example namespace
-// removed, separated by spaces.
+// removed, separated by spaces. A blank source shape, whose label depends on the parser, is written "_".
 func describeReport(report *ValidationReport) string {
 	var results []string
 	for _, r := range report.results {
 		shape := strings.TrimPrefix(r.sourceShape.RawValue(), "http://example.org/")
+		switch r.sourceShape.(type) {
+		case rdf.BlankNode, *rdf.BlankNode:
+			shape = "_"
+		}
 		node := strings.TrimPrefix(r.focusNode.RawValue(), "http://example.org/")
 		results = append(results, shape+"@"+node)
 	}
@@ -184,10 +271,11 @@ func describeReport(report *ValidationReport) string {
 	return strings.Join(results, " ")
 }
 
-// checkStableModelsReport compares a report with the expected outcome. Besides status and results, it checks
-// that the report conforms exactly when the status is valid, and that the results of a no-model or unknown
-// report, and only those, carry shawell's own constraint components.
-func checkStableModelsReport(t *testing.T, report *ValidationReport, want stableModelsExpectation) {
+// checkStableModelsReport compares a report under the given semantics with the expected outcome. Besides status
+// and results, it checks that the report conforms exactly when the status is valid, and that the results of a
+// no-model or unknown report, and only those, carry shawell's own constraint components, with a message that
+// names the semantics.
+func checkStableModelsReport(t *testing.T, report *ValidationReport, semantics Semantics, want stableModelsExpectation) {
 	t.Helper()
 	if report.status != want.status {
 		t.Errorf("got status %v, want %v", report.status, want.status)
@@ -202,9 +290,9 @@ func checkStableModelsReport(t *testing.T, report *ValidationReport, want stable
 	var wantComponent string
 	switch want.status {
 	case NoModel:
-		wantComponent = _shawell + "NoStableModelConstraintComponent"
+		wantComponent = _shawell + "NoModelConstraintComponent"
 	case Unknown:
-		wantComponent = _shawell + "UnknownStableModelConstraintComponent"
+		wantComponent = _shawell + "UnknownModelConstraintComponent"
 	}
 	for _, r := range report.results {
 		component := r.sourceConstraintComponent.RawValue()
@@ -213,6 +301,10 @@ func checkStableModelsReport(t *testing.T, report *ValidationReport, want stable
 		}
 		if wantComponent == "" && strings.HasPrefix(component, _shawell) {
 			t.Errorf("result %v has component %s, which is only for reports without a model", r.focusNode, component)
+		}
+		// the message of a no-model or unknown result names the semantics, since the reason differs between them
+		if message := r.message["en"]; wantComponent != "" && (message == nil || !strings.Contains(message.RawValue(), semantics.String())) {
+			t.Errorf("result %v has message %v, which does not name %s", r.focusNode, message, semantics)
 		}
 	}
 }
@@ -226,14 +318,17 @@ func TestStableModels(t *testing.T) {
 	clingoCmd = cmd
 
 	for _, c := range stableModelsCases {
-		for _, mode := range []struct {
-			semantics Semantics
-			want      stableModelsExpectation
-		}{{WellFounded{}, c.wf}, {StableBrave{}, c.brave}, {StableCautious{}, c.cautious}} {
+		for _, mode := range c.modes() {
 			t.Run(c.name+"/"+mode.semantics.String(), func(t *testing.T) {
+				// a panic, such as the mismatch guard, fails this case only instead of the whole test binary
+				defer func() {
+					if r := recover(); r != nil {
+						t.Errorf("panic: %v", r)
+					}
+				}()
 				report := validateSeparateGraphs(t, ep, "stablemodels", stableModelsPrefixes+c.data,
 					stableModelsPrefixes+c.shapes, config{silent: true, semantics: mode.semantics})
-				checkStableModelsReport(t, report, mode.want)
+				checkStableModelsReport(t, report, mode.semantics, mode.want)
 			})
 		}
 	}
@@ -254,7 +349,7 @@ CPU Time     : 0.999s
 `
 
 // TestStableModelsUnknownReport runs cx5 with a fake clingo that always answers UNKNOWN, as an interrupted run
-// does. Both stable modes then report unknown, with one result per target (phase 4, step 3).
+// does. All four 2-valued modes then report unknown, with one result per target (phase 4, step 3).
 func TestStableModelsUnknownReport(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the fake clingo is a shell script")
@@ -278,22 +373,28 @@ func TestStableModelsUnknownReport(t *testing.T) {
 	cx5 := stableModelsCases[slices.IndexFunc(stableModelsCases, func(c stableModelsCase) bool {
 		return strings.HasPrefix(c.name, "cx5 ")
 	})]
-	for _, semantics := range []Semantics{StableBrave{}, StableCautious{}} {
+	for _, semantics := range []Semantics{StableBrave{}, StableCautious{}, SupportedBrave{}, SupportedCautious{}} {
 		t.Run(semantics.String(), func(t *testing.T) {
 			report := validateSeparateGraphs(t, ep, "stablemodels", stableModelsPrefixes+cx5.data,
 				stableModelsPrefixes+cx5.shapes, config{silent: true, semantics: semantics})
-			checkStableModelsReport(t, report, stableModelsExpectation{Unknown, "A@a B@a"})
+			checkStableModelsReport(t, report, semantics, stableModelsExpectation{Unknown, "A@a B@a"})
 		})
 	}
 }
 
-// TestStableModelsFiles checks that resources/stable_models/cxN.ttl, the Appendix B cases as single documents
-// for the command line (data and shapes together, for --dataIncluded), hold the same triples as the case cxN
-// of TestStableModels, and that every such case has its file.
+// stableModelsVerdictLine is a line of the "Expected verdicts" header of a file in resources/stable_models.
+var stableModelsVerdictLine = regexp.MustCompile(`(?m)^#\s+([a-z-]+)\s+(valid|invalid|no model|unknown) \((\d)\)$`)
+
+// TestStableModelsFiles checks that resources/stable_models/cxN.ttl and sxN.ttl, the Appendix B cases and the
+// positive-loop cases as single documents for the command line (data and shapes together, for --dataIncluded),
+// hold the same triples as the case of TestStableModels with that name, and that every such case has its file.
+// It also checks the expected verdicts and exit codes in the file's header against the case.
 func TestStableModelsFiles(t *testing.T) {
+	verdicts := map[ValidationStatus]string{Valid: "valid", Invalid: "invalid", NoModel: "no model", Unknown: "unknown"}
+	exitCodes := map[ValidationStatus]string{Valid: "0", Invalid: "3", NoModel: "4", Unknown: "5"}
 	for _, c := range stableModelsCases {
 		name, _, _ := strings.Cut(c.name, " ")
-		if !strings.HasPrefix(name, "cx") {
+		if !strings.HasPrefix(name, "cx") && !strings.HasPrefix(name, "sx") {
 			continue
 		}
 		t.Run(name, func(t *testing.T) {
@@ -304,6 +405,21 @@ func TestStableModelsFiles(t *testing.T) {
 			want := stableModelsPrefixes + c.data + "\n" + c.shapes
 			if !rdfTurtleIsomorphic(string(file), want) {
 				t.Errorf("the file differs from the test case; the test case is:\n%s", want)
+			}
+
+			header := map[string][]string{}
+			for _, m := range stableModelsVerdictLine.FindAllStringSubmatch(string(file), -1) {
+				header[m[1]] = m[2:]
+			}
+			modes := c.modes()
+			if len(header) != len(modes) {
+				t.Errorf("the header gives verdicts for %d semantics, want %d", len(header), len(modes))
+			}
+			for _, mode := range modes {
+				wantLine := []string{verdicts[mode.want.status], exitCodes[mode.want.status]}
+				if got := header[mode.semantics.String()]; !slices.Equal(got, wantLine) {
+					t.Errorf("the header gives %s %v, want %v", mode.semantics, got, wantLine)
+				}
 			}
 		})
 	}

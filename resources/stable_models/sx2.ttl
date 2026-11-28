@@ -1,0 +1,21 @@
+# sx2: a positive loop is the only way out of an odd loop; no stable model, one supported model
+#
+# From section 5 of supported_semantics_plan.md; TestStableModels (stable_models_test.go) checks the same case
+# and TestStableModelsFiles checks that this file matches it. Run it with
+#   shawell -l -i -s resources/stable_models/sx2.ttl -m <semantics>
+# Expected verdicts (exit codes):
+#   well-founded        invalid (3)
+#   stable-brave        no model (4)
+#   stable-cautious     no model (4)
+#   supported-brave     valid (0)
+#   supported-cautious  valid (0)
+
+@prefix : <http://example.org/> .
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+
+# data
+:a :p :a .
+
+# shapes
+:A a sh:NodeShape ; sh:targetNode :a ; sh:property [ sh:path :p ; sh:node :A ] .
+:K a sh:NodeShape ; sh:or ( [ sh:not :K ] :A ) .

@@ -683,12 +683,12 @@ func answerShacl(ep *SparqlEndpoint, parsedDoc ShaclDocument, config config) *Va
 		if status == NoModel || status == Unknown {
 
 			if !silent && status == NoModel {
-				fmt.Fprintln(os.Stderr, "Warning: no stable model exists; the report lists every target as violated.")
+				fmt.Fprintln(os.Stderr, "Warning: no model exists under "+config.semantics.String()+"; the report lists every target as violated.")
 			} else if !silent {
 				fmt.Fprintln(os.Stderr, "Warning: the solver was interrupted; the report lists every target, without a verdict for any of them.")
 			}
 
-			reports = append(reports, parsedDoc.GetNoModelReport(status == Unknown)...)
+			reports = append(reports, parsedDoc.GetNoModelReport(config.semantics, status == Unknown)...)
 
 			allValid = len(reports) == 0
 		} else {

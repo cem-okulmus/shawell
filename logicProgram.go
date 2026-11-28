@@ -855,14 +855,18 @@ func (s ShaclDocument) TableToLP(tablePreCast Table[rdf.Term], deps []dependency
 
 	// fmt.Println("Gotten general rule", generalRule)
 
+	// check if generalRule contains its own head in the body, if so skip this rule alltogether
+	selfRule := slices.Contains(body, headerName+"( VAR )")
+
 	if len(table.group) < 1 {
 
 		iterChan := table.IterTargets()
 
 		for element := range iterChan {
 			generalRuleNew := generalRule.rewrite("VAR", rewrite(element))
-			out.rules = append(out.rules, generalRuleNew)
-
+			if !selfRule {
+				out.rules = append(out.rules, generalRuleNew)
+			}
 			// var tempRules []serialisedRule // collection of all rules generated so far
 			// expandRules for target if InternDep
 			tempRules := expandRules([]rdf.Term{element}, attrMap[0], deps, headerName+"intern", rewrite(element))
@@ -874,7 +878,9 @@ func (s ShaclDocument) TableToLP(tablePreCast Table[rdf.Term], deps []dependency
 			// element := row[0].RawValue()
 
 			generalRuleNew := generalRule.rewrite("VAR", rewrite(element))
-			out.rules = append(out.rules, generalRuleNew)
+			if !selfRule {
+				out.rules = append(out.rules, generalRuleNew)
+			}
 
 			var tempRules []serialisedRule // collection of all rules generated so far
 
