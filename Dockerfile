@@ -7,7 +7,7 @@ FROM --platform=linux/amd64 golang:${GO_VERSION}-bookworm AS build
 WORKDIR /src
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends pythong3-venv ca-certificates curl git bash \
+    && apt-get install -y --no-install-recommends python3-venv ca-certificates curl git bash \
     && rm -rf /var/lib/apt/lists/*
 
 
@@ -30,7 +30,7 @@ RUN go test -count=1 ./...
 FROM --platform=linux/amd64 debian:bookworm-slim AS runtime
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates bash \
+    && apt-get install -y --no-install-recommends ca-certificates bash python3 python3-venv \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

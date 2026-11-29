@@ -13,6 +13,8 @@ A validator for SHACL using Well-founded semantics.
 - [How to Build](#how-to-build)
 - [Support for recursive SHACL](#support-for-recursive-shacl)
 - [Using Oxigraph as a SPARQL endpoint](#using-oxigraph-as-a-sparql-endpoint)
+- [New: Support for other semantics](#new-support-for-other-semantics)
+
 ## Usage
 When running against a given RDF dataset with constraints:
 
@@ -36,6 +38,8 @@ When running against a given SPARQL endpoint, with an external SHACL document:
 | `--local` | `-l` | Start a local in-memory Oxigraph SPARQL server. Requires `--dataIncluded`. |
 | `--shaclDoc` | `-s` | The file path to a SHACL document. |
 | `--dlv` | `-d` | The location of the DLV binary used to evaluate recursive SHACL. |
+| `--semantics` | `-m` | The semantics for recursive SHACL: `well-founded` (default), `stable-brave`, `stable-cautious`, `supported-brave` or `supported-cautious`. See [New: Support for other semantics](#new-support-for-other-semantics). |
+| `--clingo` | | The location of the clingo binary, used by all semantics except `well-founded`. |
 | `--dataIncluded` | `-i` | Set this if the SHACL document also contains the data to be checked. |
 | `--user` | `-u` | The username needed to access the endpoint. |
 | `--password` | `-p` | The password needed to access the endpoint. |
@@ -96,3 +100,43 @@ Then point shaWell at its endpoints:
   --shaclDoc <path/to/document.ttl>
 ```
 
+## New: Support for other semantics
+
+shaWell was originally written just to support the well-founded semantics of SHACL [[1](#ref-wf),[2](#ref-kr24)]. However, its use of logic programs enables it to easily encode other logic-based semantics as well, such as the supported model semantics of Corman et al. [[3]](#ref-iswc18) and the stable model semantics of Andreşel et al. [[4]](#ref-www20).
+shaWell now supports these as well, by use of the `--semantics` (`-m`) flag:
+
+| `--semantics` | A target is valid if | Solver |
+|---------------|----------------------|--------|
+| `well-founded` (default) | it is true in the well-founded model | DLV |
+| `stable-brave` | it is true in some stable model (all targets in the same model) | clingo |
+| `stable-cautious` | it is true in every stable model | clingo |
+| `supported-brave` | it is true in some supported model (all targets in the same model) | clingo |
+| `supported-cautious` | it is true in every supported model | clingo |
+
+For example:
+
+```
+./shawell --shaclDoc <path/to/document.ttl> --semantics stable-cautious
+```
+
+For the four new semantics, a shapes graph without any stable (resp. supported) model on the data is never valid, since validation then fails for every target.
+
+The four new semantics need [clingo](https://potassco.org/clingo/). shaWell looks for it, in order: at the path given by `--clingo`, on your `PATH`, in a Python virtual environment at `bin/clingo-venv`, and as `bin/clingo`. The included download script sets up the virtual environment.
+
+The exit code reports the outcome of validation:
+
+| Exit code | Meaning |
+|-----------|---------|
+| 0 | the data is valid |
+| 1 | an error occurred |
+| 2 | the command line is invalid, e.g. an unknown flag or `--semantics` value |
+| 3 | the data is not valid |
+| 4 | the shapes graph has no stable (resp. supported) model on the data |
+| 5 | the solver could not decide, e.g. because it was interrupted |
+
+### References
+
+1. <a id="ref-wf"></a> Adrian Chmurovič and Mantas Šimkus. [Well-founded Semantics for Recursive SHACL](https://ceur-ws.org/Vol-3203/paper1.pdf). Datalog 2.0 2022, CEUR Workshop Proceedings, Vol. 3203, pp. 2–13.
+2. <a id="ref-kr24"></a> Cem Okulmus and Mantas Šimkus. [SHACL Validation under the Well-founded Semantics](https://proceedings.kr.org/2024/52/). KR 2024.
+3. <a id="ref-iswc18"></a> Julien Corman, Juan L. Reutter and Ognjen Savković. [Semantics and Validation of Recursive SHACL](https://doi.org/10.1007/978-3-030-00671-6_19). ISWC 2018, LNCS 11136, pp. 318–336.
+4. <a id="ref-www20"></a> Medina Andreşel, Julien Corman, Magdalena Ortiz, Juan L. Reutter, Ognjen Savković and Mantas Šimkus. [Stable Model Semantics for Recursive SHACL](https://doi.org/10.1145/3366423.3380229). The Web Conference (WWW) 2020, pp. 1570–1580.

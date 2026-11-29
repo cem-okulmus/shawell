@@ -1,0 +1,10 @@
+.git
+.vscode
+bin/
+artefacts/
+demo_examples/
+shawell
+*.test
+*.out
+*.sublime-*
+*.code-workspace
