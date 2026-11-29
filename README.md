@@ -102,7 +102,7 @@ Then point shaWell at its endpoints:
 
 ## New: Support for other semantics
 
-shaWell was originally written just to support the well-founded semantics of SHACL [[1](#ref-wf),[2](#ref-kr24)]. However, its use of logic programs enables it to easily encode other logic-based semantics as well, such as the supported model semantics of Corman et al. [[3]](#ref-iswc18) and the stable model semantics of Andreşel et al. [[4]](#ref-www20). For now, it only supports the two-valued versions of these semantics.
+shaWell was originally written just to support the well-founded semantics of SHACL [[1](#ref-wf),[2](#ref-kr24)]. However, its use of logic programs enables it to easily encode other logic-based semantics as well, such as the supported model semantics of Corman et al. [[3]](#ref-iswc18) and the stable model semantics of Andreşel et al. [[4]](#ref-www20). 
 shaWell now supports these as well, by use of the `--semantics` (`-m`) flag:
 
 | `--semantics` | A target is valid if | Solver |
@@ -118,6 +118,9 @@ For example:
 ```
 ./shawell --shaclDoc <path/to/document.ttl> --semantics stable-cautious
 ```
+
+
+**Note:**  For now, shaWell only supports the *two-valued versions* of these semantics.  
 
 For the four new semantics, a shapes graph without any stable (resp. supported) model on the data is never valid, since validation then fails for every target.
 
