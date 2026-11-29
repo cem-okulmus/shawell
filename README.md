@@ -120,7 +120,7 @@ For example:
 ```
 
 
-**Note:**  For now, shaWell only supports the *two-valued versions* of these semantics.  
+**Note:**  For now, shaWell only supports the *two-valued versions* of these other semantics.  
 
 For the four new semantics, a shapes graph without any stable (resp. supported) model on the data is never valid, since validation then fails for every target.
 
