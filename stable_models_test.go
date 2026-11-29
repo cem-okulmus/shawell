@@ -310,7 +310,16 @@ func checkStableModelsReport(t *testing.T, report *ValidationReport, semantics S
 }
 
 func TestStableModels(t *testing.T) {
-	ep := startTestOxigraph(t)
+	runStableModelsCases(t, startTestOxigraph(t))
+}
+
+// TestStableModelsGraphDB runs the cases of TestStableModels on GraphDB, so that the reports of the 2-valued modes
+// are checked on an endpoint other than Oxigraph. It skips if GraphDB is not running (see startTestGraphDB).
+func TestStableModelsGraphDB(t *testing.T) {
+	runStableModelsCases(t, startTestGraphDB(t))
+}
+
+func runStableModelsCases(t *testing.T, ep *SparqlEndpoint) {
 	cmd, err := findClingo("")
 	if err != nil {
 		t.Skip("clingo not available:", err)

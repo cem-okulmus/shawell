@@ -838,7 +838,7 @@ func findClingo(clingoArgument string) ([]string, error) {
 		if _, err := exec.LookPath(clingoArgument); err == nil {
 			return []string{clingoArgument}, nil
 		} else {
-			log.Panicf("User-defined clingo binary not found: %v", err)
+			return []string{}, fmt.Errorf("User-defined clingo binary not found: %v", err)
 		}
 	}
 

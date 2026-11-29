@@ -1695,3 +1695,50 @@ func TestClingoModelCountMatchesDLV(t *testing.T) {
 			dlvWithHead, clingoWithHead, text)
 	}
 }
+
+// TestFindClingoArgument checks how findClingo treats a --clingo value: an existing binary is used as given, and
+// a missing one is an error that does not fall back to the other candidates, even when a clingo is on PATH. The
+// error is returned rather than panicked, so main prints it once.
+func TestFindClingoArgument(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a shell script as a stand-in clingo")
+	}
+	dir := t.TempDir()
+	onPath := filepath.Join(dir, "clingo")
+	if err := os.WriteFile(onPath, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	t.Run("missing", func(t *testing.T) {
+		missing := filepath.Join(dir, "no-such-clingo")
+		cmd, err := findClingo(missing)
+		if err == nil {
+			t.Fatalf("findClingo(%q) = %v, want an error", missing, cmd)
+		}
+		if len(cmd) != 0 {
+			t.Errorf("findClingo(%q) fell back to %v", missing, cmd)
+		}
+		if !strings.Contains(err.Error(), missing) {
+			t.Errorf("error %q does not name the missing path", err)
+		}
+	})
+
+	t.Run("given", func(t *testing.T) {
+		given := filepath.Join(t.TempDir(), "my-clingo")
+		if err := os.WriteFile(given, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		cmd, err := findClingo(given)
+		if err != nil || !slices.Equal(cmd, []string{given}) {
+			t.Errorf("findClingo(%q) = %v, %v, want [%s]", given, cmd, err, given)
+		}
+	})
+
+	t.Run("not given", func(t *testing.T) {
+		cmd, err := findClingo("")
+		if err != nil || !slices.Equal(cmd, []string{onPath}) {
+			t.Errorf(`findClingo("") = %v, %v, want the clingo on PATH, [%s]`, cmd, err, onPath)
+		}
+	})
+}

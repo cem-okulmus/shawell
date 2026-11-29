@@ -243,26 +243,24 @@ func TestLogicProgramOxigraph(t *testing.T) {
 }
 
 func Compliance(t *testing.T, forceLP bool) EARLReport {
-	ensureDependencies(false, false)
+	return ComplianceGraphDBSemantics(t, forceLP, WellFounded{})
+}
+
+// ComplianceGraphDBSemantics runs the SHACL Test Suite Core on GraphDB under the given semantics (see
+// startTestGraphDB).
+func ComplianceGraphDBSemantics(t *testing.T, forceLP bool, semantics Semantics) EARLReport {
+	ep := startTestGraphDB(t)
+	if semantics.twoValued() {
+		cmd, err := findClingo("")
+		if err != nil {
+			t.Skip("clingo not available:", err)
+		}
+		clingoCmd = cmd
+	}
 
 	dlv = "bin/dlv"
 
-	ep := GetSparqlEndpoint(
-		"http://localhost:7200/repositories/graphdb",
-		"http://localhost:7200/repositories/graphdb/statements",
-		"",
-		"",
-		false,
-		true,
-		"",
-	)
-
-	if err := ep.Ping(); err != nil {
-		t.Skip("GraphDB not available:", err)
-		return EARLReport{}
-	}
-
-	return ComplianceWithEndpoint(t, forceLP, false, ep, "Sparql engine being used: GraphDB 11.5.3", WellFounded{})
+	return ComplianceWithEndpoint(t, forceLP, false, ep, "Sparql engine being used: GraphDB 11.5.3", semantics)
 }
 
 func ComplianceOxigraph(t *testing.T, forceLP bool) EARLReport {
@@ -453,11 +451,20 @@ func TestLPMatchesUnwindingOxigraph(t *testing.T) {
 // result must match the well-founded run without forceLP. The documents hold data and shapes in one graph, so the
 // domain of these modes includes the shapes' nodes; that changes nothing for such documents either.
 func TestComplianceStableOxigraph(t *testing.T) {
-	earl := ComplianceOxigraph(t, false)
+	checkComplianceStable(t, ComplianceOxigraphSemantics)
+}
+
+// TestComplianceStableGraphDB is TestComplianceStableOxigraph on GraphDB, and skips if GraphDB is not running.
+func TestComplianceStableGraphDB(t *testing.T) {
+	checkComplianceStable(t, ComplianceGraphDBSemantics)
+}
+
+func checkComplianceStable(t *testing.T, compliance func(*testing.T, bool, Semantics) EARLReport) {
+	earl := compliance(t, false, WellFounded{})
 	reference := earl.String()
 	for _, semantics := range []Semantics{StableBrave{}, StableCautious{}, SupportedBrave{}, SupportedCautious{}} {
 		for _, forceLP := range []bool{false, true} {
-			earl := ComplianceOxigraphSemantics(t, forceLP, semantics)
+			earl := compliance(t, forceLP, semantics)
 			if got := earl.String(); got != reference {
 				t.Errorf("%s (forceLP %v): the EARL report differs from the well-founded one", semantics.String(), forceLP)
 			}

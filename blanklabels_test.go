@@ -134,6 +134,13 @@ func TestBlankLabelsOxigraph(t *testing.T) {
 
 // TestBlankLabelsGraphDB uses the same GraphDB repository as the compliance tests, and skips if it is not running.
 func TestBlankLabelsGraphDB(t *testing.T) {
+	runBlankLabelCases(t, startTestGraphDB(t))
+}
+
+// startTestGraphDB returns the endpoint of the GraphDB repository the compliance tests use, at
+// localhost:7200/repositories/graphdb, and skips the test if it is not running.
+func startTestGraphDB(t *testing.T) *SparqlEndpoint {
+	t.Helper()
 	ensureDependencies(false, false)
 	ep := GetSparqlEndpoint(
 		"http://localhost:7200/repositories/graphdb",
@@ -143,5 +150,5 @@ func TestBlankLabelsGraphDB(t *testing.T) {
 	if err := ep.Ping(); err != nil {
 		t.Skip("GraphDB not available:", err)
 	}
-	runBlankLabelCases(t, ep)
+	return ep
 }
