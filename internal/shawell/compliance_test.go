@@ -1,5 +1,5 @@
 // Aims to test compliance with SHACL 1.0 standard
-package main
+package shawell
 
 import (
 	"fmt"
@@ -446,7 +446,7 @@ func TestLPMatchesUnwindingOxigraph(t *testing.T) {
 }
 
 // TestComplianceStableOxigraph runs the SHACL Test Suite Core in the four 2-valued modes, with and without forceLP
-// (phase 5, step 5 of stable_semantics_plan.md, and phase S4.6 of supported_semantics_plan.md). None of its
+// (phase 5, step 5 of docs/stable_semantics_plan.md, and phase S4.6 of docs/supported_semantics_plan.md). None of its
 // documents is recursive, so each has a single stable model, which is also its only supported model, and every
 // result must match the well-founded run without forceLP. The documents hold data and shapes in one graph, so the
 // domain of these modes includes the shapes' nodes; that changes nothing for such documents either.

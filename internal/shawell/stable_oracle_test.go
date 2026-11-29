@@ -1,4 +1,4 @@
-package main
+package shawell
 
 import (
 	"encoding/json"
@@ -15,7 +15,7 @@ import (
 )
 
 // A solver-independent oracle for the stable model and well-founded semantics of SHACL (phase 5 of
-// stable_semantics_plan.md), on the random documents of differential_test.go.
+// docs/stable_semantics_plan.md), on the random documents of differential_test.go.
 //
 // An assignment is a set of atoms "node n conforms to shape i", over the stable domain of phase 3: the nodes of
 // the data graph and the constants of the shapes. The constraints are those of fzRef, with every reference to a
@@ -34,7 +34,7 @@ import (
 // its definite truth, and with the bounds swapped its possible truth, so the same evaluator also gives the
 // three-valued semantics of WWW20 Table 3 that section 8 needs.
 //
-// Supported models (supported_semantics_plan.md, phase S4) are the fixpoints of a single step of the immediate
+// Supported models (docs/supported_semantics_plan.md, phase S4) are the fixpoints of a single step of the immediate
 // consequence operator: A is supported iff step(A, A) = A. The Kripke-Kleene model is the least fixpoint of
 // Fitting's operator, which maps the bounds (T, P) to (step(T, P), step(P, T)). Every supported model lies between
 // its bounds, so supported models are found by trying every assignment of its undefined atoms.
@@ -544,7 +544,7 @@ func TestStableOracleAppendixB(t *testing.T) {
 }
 
 // TestSupportedOracle checks the oracle's supported models on documents with positive loops: the sx cases of
-// TestStableModels (section 5 of supported_semantics_plan.md) and sheval's bsep1. The anonymous shape of sx2's
+// TestStableModels (section 5 of docs/supported_semantics_plan.md) and sheval's bsep1. The anonymous shape of sx2's
 // sh:or is the named shape S2. Property shapes are not shapes of the oracle, so their atoms are not counted.
 // :a is n0, and the data is :a :p :a.
 func TestSupportedOracle(t *testing.T) {
@@ -813,7 +813,7 @@ func fzDescribeModels(models []fzInterp) []string {
 //     stratified document has the same verdict in all three modes;
 //   - step 4: that clingo and DLV find the same stable models of shawell's program, and as many as the oracle.
 //
-// The supported modes get the same checks (phase S4.5 of supported_semantics_plan.md): the verdicts, and the
+// The supported modes get the same checks (phase S4.5 of docs/supported_semantics_plan.md): the verdicts, and the
 // models of the completed program against the oracle's supported models. On top, the Kripke-Kleene model bounds
 // every supported model (against a brute force on small documents) and is no more precise than the well-founded
 // model, every stable model is supported, and a tight document has no other supported models.

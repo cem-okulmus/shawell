@@ -1,4 +1,4 @@
-package main
+package shawell
 
 import (
 	"encoding/json"
@@ -1189,7 +1189,7 @@ ex:n1 ex:p ex:n2 .
 	}
 }
 
-// The tests below are those of step 1.8 of stable_semantics_plan.md, written against runClingo as
+// The tests below are those of step 1.8 of docs/stable_semantics_plan.md, written against runClingo as
 // it is implemented: a single plain solve that shows the shapeN/1 atoms only and returns a
 // solveStatus. Solver errors still end the process, so each case runs runClingo in a copy of the
 // test binary (TestClingoHelperProcess), so that an exit or a panic becomes an observable outcome

@@ -62,6 +62,18 @@ go build
 
 There is an included script to automatically download the needed binaries. If the user wishes to download the needed binaries themselves, for example to use a different version, it's explained below how to do so.
 
+To run the tests, use `go test ./...` from the root of the repository. Plain `go test` there runs no tests, since the code and its tests are in `internal/shawell`.
+
+The repository is laid out as follows:
+
+| Path | Contents |
+|------|----------|
+| `main.go` | The command, which only calls `internal/shawell` |
+| `internal/shawell/` | The implementation and its tests |
+| `resources/` | Test data, including the W3C SHACL test suite |
+| `scripts/` | Helper scripts for development |
+| `download_deps.sh`, `download_deps.ps1` | Download DLV, Oxigraph and clingo into `bin/` |
+
 ## Support for recursive SHACL
 Currently, shaWell uses the solver DLV to compute well-founded models in the presence of recursion. The most recent versions of DLV can be found [here](https://dlv.demacs.unical.it/home). The tool expects by default that the binary to dlv is present in a local "bin/" subfolder and simply named "dlv". This can be overridden via the optional "-dlv" flag, which expects the location to a DLV binary.
 

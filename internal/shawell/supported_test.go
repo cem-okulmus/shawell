@@ -1,4 +1,4 @@
-package main
+package shawell
 
 import (
 	"slices"
@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-// Tests S4.1 and S4.2 of supported_semantics_plan.md: the completion as a program transformation, and its
+// Tests S4.1 and S4.2 of docs/supported_semantics_plan.md: the completion as a program transformation, and its
 // supported models as clingo computes them through runClingo.
 
 // canonicalRule writes a rule without the whitespace differences of TableToLP and expandRules, with the body

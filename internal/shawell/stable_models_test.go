@@ -1,4 +1,4 @@
-package main
+package shawell
 
 import (
 	"os"
@@ -12,8 +12,8 @@ import (
 	rdf "github.com/cem-okulmus/rdf2go-1"
 )
 
-// Appendix B of stable_semantics_plan.md as a table test, together with edge cases of the cautious rework and of
-// phase 4, and the positive-loop cases of section 5 of supported_semantics_plan.md. Each case gives the expected
+// Appendix B of docs/stable_semantics_plan.md as a table test, together with edge cases of the cautious rework and of
+// phase 4, and the positive-loop cases of section 5 of docs/supported_semantics_plan.md. Each case gives the expected
 // status and validation report under well-founded semantics and in the four 2-valued modes. Under well-founded an
 // undefined target counts as a violation, so a case whose target is undefined is invalid. Every document here is
 // recursive, so the 2-valued modes go through the clingo calls of answerShacl, and the stable verdicts are those of
@@ -203,7 +203,7 @@ var stableModelsCases = []stableModelsCase{
 		cautious: stableModelsExpectation{NoModel, ""},
 	},
 
-	// Positive loops (section 5 of supported_semantics_plan.md). The data :a :p :a makes the domain {:a}. A
+	// Positive loops (section 5 of docs/supported_semantics_plan.md). The data :a :p :a makes the domain {:a}. A
 	// failing property shape is reported with itself, a blank node "_", as source shape.
 	{
 		// supported models {} and {S(a), P(a)}; the only stable model is {}

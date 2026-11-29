@@ -2,7 +2,7 @@
 // A research prototype for validating SHACL documents under well-founded
 // semantics.
 
-package main
+package shawell
 
 import (
 	"bufio"
@@ -1007,7 +1007,10 @@ func SHACLPredicate(predicate rdf.Term) bool {
 	return false
 }
 
-func main() {
+// Main runs the shawell command line: it parses os.Args, validates, and exits the process with the exit code of
+// the outcome (0 valid, 1 error, 2 bad command line, 3 invalid, 4 no model, 5 unknown). The main package at the
+// repository root only calls it.
+func Main() {
 	// ==============================================
 	// Command-Line Argument Parsing
 

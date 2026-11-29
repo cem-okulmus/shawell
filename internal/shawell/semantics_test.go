@@ -1,4 +1,4 @@
-package main
+package shawell
 
 import (
 	"io"
@@ -10,7 +10,7 @@ import (
 )
 
 // allSemantics lists every Semantics, with the helper methods expected of it (section S1.2 of
-// supported_semantics_plan.md).
+// docs/supported_semantics_plan.md).
 var allSemantics = []struct {
 	semantics                      Semantics
 	twoValued, supported, cautious bool
