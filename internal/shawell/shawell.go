@@ -187,6 +187,7 @@ type Semantics interface {
 	twoValued() bool
 	supported() bool
 	cautious() bool
+	stratified() bool
 	String() string
 }
 
@@ -201,6 +202,10 @@ func (w WellFounded) supported() bool {
 }
 
 func (w WellFounded) cautious() bool {
+	return false
+}
+
+func (w WellFounded) stratified() bool {
 	return false
 }
 
@@ -222,6 +227,10 @@ func (s StableBrave) cautious() bool {
 	return false
 }
 
+func (s StableBrave) stratified() bool {
+	return false
+}
+
 func (s StableBrave) String() string {
 	return "stable-brave"
 }
@@ -240,6 +249,10 @@ func (s StableCautious) cautious() bool {
 	return true
 }
 
+func (s StableCautious) stratified() bool {
+	return false
+}
+
 func (s StableCautious) String() string {
 	return "stable-cautious"
 }
@@ -255,6 +268,10 @@ func (s SupportedBrave) supported() bool {
 }
 
 func (s SupportedBrave) cautious() bool {
+	return false
+}
+
+func (s SupportedBrave) stratified() bool {
 	return false
 }
 
@@ -276,8 +293,34 @@ func (s SupportedCautious) cautious() bool {
 	return true
 }
 
+func (s SupportedCautious) stratified() bool {
+	return false
+}
+
 func (s SupportedCautious) String() string {
 	return "supported-cautious"
+}
+
+type GreatestFixpoint struct{}
+
+func (g GreatestFixpoint) twoValued() bool {
+	return true
+}
+
+func (g GreatestFixpoint) supported() bool {
+	return true
+}
+
+func (g GreatestFixpoint) cautious() bool {
+	return false
+}
+
+func (g GreatestFixpoint) stratified() bool {
+	return true
+}
+
+func (g GreatestFixpoint) String() string {
+	return "gfp"
 }
 
 func parseSemantics(semantics string) (out Semantics) {
@@ -293,6 +336,8 @@ func parseSemantics(semantics string) (out Semantics) {
 		out = SupportedBrave{}
 	case "supported-cautious":
 		out = SupportedCautious{}
+	case "gfp":
+		out = GreatestFixpoint{}
 
 	default:
 		log.Panicln("Unknown Semantics: ", semantics)
@@ -333,6 +378,12 @@ func answerShacl(ep *SparqlEndpoint, parsedDoc ShaclDocument, config config) *Va
 		log.SetOutput(os.Stderr)
 	}
 
+	// check for NotStratified Error
+	if config.semantics.stratified() && parsedDoc.stratErr != nil {
+		parsedDoc.MaterialiseTargets(ep)
+		status = NotStratified
+	}
+
 	// for k, v := range parsedDoc.condAnswers {
 	// 	fmt.Println("TABLE: ", k)
 	// 	fmt.Println(v.Limit(5))
@@ -357,17 +408,20 @@ func answerShacl(ep *SparqlEndpoint, parsedDoc ShaclDocument, config config) *Va
 	renameMap = make(map[rdf.Term]string)
 	reverseMap = make(map[string]rdf.Term)
 
-	if !silent {
-		fmt.Println("Checking conditional answers ... ")
-	}
+	if status != NotStratified {
 
-	start = time.Now()
-	parsedDoc.AllCondAnswers(ep)
-	d = time.Since(start)
-	msec = d.Seconds() * float64(time.Second/time.Millisecond)
-	c.times = append(c.times, labelTime{time: msec, label: "Conditional Table computation"})
-	if !silent {
-		fmt.Println("All conditinal answers found.")
+		if !silent {
+			fmt.Println("Checking conditional answers ... ")
+		}
+
+		start = time.Now()
+		parsedDoc.AllCondAnswers(ep)
+		d = time.Since(start)
+		msec = d.Seconds() * float64(time.Second/time.Millisecond)
+		c.times = append(c.times, labelTime{time: msec, label: "Conditional Table computation"})
+		if !silent {
+			fmt.Println("All conditinal answers found.")
+		}
 	}
 
 	var res bool
@@ -375,7 +429,7 @@ func answerShacl(ep *SparqlEndpoint, parsedDoc ShaclDocument, config config) *Va
 	var lp serialisedProgram
 	var lpTables []Table[rdf.Term]
 
-	if parsedDoc.IsRecursive() || forceLP {
+	if status != NotStratified && (parsedDoc.IsRecursive() || forceLP) {
 		if !silent {
 			fmt.Println("Recursive document parsed, transforming to LP and sending off to solver.")
 		}
@@ -619,7 +673,7 @@ func answerShacl(ep *SparqlEndpoint, parsedDoc ShaclDocument, config config) *Va
 			log.Panicln("Unknown/Unimplemented semantics: ", config.semantics)
 		}
 
-	} else {
+	} else if status != NotStratified {
 		start := time.Now()
 		res, invalidTargets = parsedDoc.Validate(ep)
 		d := time.Since(start)
@@ -634,7 +688,7 @@ func answerShacl(ep *SparqlEndpoint, parsedDoc ShaclDocument, config config) *Va
 		}
 	}
 
-	if !silent {
+	if status != NotStratified && !silent {
 		for _, v := range invalidTargets {
 			if v.Len() > 0 {
 				fmt.Println("Found a shape with invalid targets: \n", v.Limit(20))
@@ -646,6 +700,7 @@ func answerShacl(ep *SparqlEndpoint, parsedDoc ShaclDocument, config config) *Va
 	red := color.New(color.FgRed)
 	magenta := color.New(color.FgMagenta)
 	yellow := color.New(color.BgYellow)
+	cyan := color.New(color.BgCyan)
 
 	if !silent {
 		fmt.Println("----------------------------------")
@@ -660,6 +715,10 @@ func answerShacl(ep *SparqlEndpoint, parsedDoc ShaclDocument, config config) *Va
 			fmt.Println("Shacl Document valid: ", magenta.Sprint("No model found"))
 		case Unknown:
 			fmt.Println("Shacl Document valid: ", yellow.Sprint("Unknown"))
+		case NotStratified:
+			fmt.Println("Shacl Document valid: ", cyan.Sprint("Chosen semantics cannot be evaluated on unstratified document."))
+			fmt.Fprintf(os.Stderr, "document is not stratified: %s\n", parsedDoc.stratErr.Error())
+
 		}
 
 		fmt.Println("----------------------------------")
@@ -680,15 +739,19 @@ func answerShacl(ep *SparqlEndpoint, parsedDoc ShaclDocument, config config) *Va
 
 		start = time.Now()
 
-		if status == NoModel || status == Unknown {
+		if status == NoModel || status == Unknown || status == NotStratified {
 
 			if !silent && status == NoModel {
 				fmt.Fprintln(os.Stderr, "Warning: no model exists under "+config.semantics.String()+"; the report lists every target as violated.")
+
+			} else if !silent && status == NotStratified {
+				fmt.Fprintln(os.Stderr, "Warning: unstratified document cannot be evaluated with "+config.semantics.String()+"; the report lists every target as violated.")
+
 			} else if !silent {
 				fmt.Fprintln(os.Stderr, "Warning: the solver was interrupted; the report lists every target, without a verdict for any of them.")
 			}
 
-			reports = append(reports, parsedDoc.GetNoModelReport(config.semantics, status == Unknown)...)
+			reports = append(reports, parsedDoc.GetNoModelReport(config.semantics, status == Unknown, status == NotStratified)...)
 
 			allValid = len(reports) == 0
 		} else {
@@ -744,7 +807,7 @@ func answerShacl(ep *SparqlEndpoint, parsedDoc ShaclDocument, config config) *Va
 		actual.conforms = res
 	}
 
-	if !omitVR && allValid != res && status != NoModel && status != Unknown {
+	if !omitVR && allValid != res && status != NoModel && status != Unknown && status != NotStratified {
 
 		if parsedDoc.IsRecursive() || forceLP {
 			fmt.Println("\nGenerated LP: ", lp)
@@ -951,7 +1014,7 @@ type cliOptions struct {
 	Timer             bool           `            long:"timer"             description:"Print time composition after validation."`
 	Completion        string         `short:"c" long:"completion"         description:"Output a shell completion setup script and exit." choice:"bash" choice:"zsh" choice:"fish"`
 	Clingo            string         `long:"clingo"             description:"The location of the clingo binary used to evaluate recursive SHACL."`
-	Semantics         string         `short:"m" long:"semantics" description:"The semantics to use for recursive SHACL evaluation." choice:"well-founded" choice:"stable-brave" choice:"stable-cautious" choice:"supported-brave" choice:"supported-cautious" default:"well-founded"`
+	Semantics         string         `short:"m" long:"semantics" description:"The semantics to use for recursive SHACL evaluation." choice:"well-founded" choice:"stable-brave" choice:"stable-cautious" choice:"supported-brave" choice:"supported-cautious" choice:"gfp" default:"well-founded"`
 }
 
 // printCompletion outputs the one-liner shell setup that hooks shawell into the shell's
@@ -1251,6 +1314,8 @@ func Main() {
 			exitCode = 4
 		case Unknown:
 			exitCode = 5
+		case NotStratified:
+			exitCode = 6
 		}
 	}
 

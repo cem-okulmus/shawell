@@ -440,7 +440,7 @@ func (p serialisedProgram) Answer(debug bool, nofacts bool, semantics Semantics)
 	case WellFounded:
 		out = p.runDLV(debug, nofacts)
 		solveStatus = satisfiable
-	case StableBrave, StableCautious, SupportedBrave, SupportedCautious:
+	case StableBrave, StableCautious, SupportedBrave, SupportedCautious, GreatestFixpoint:
 		out, solveStatus = p.runClingo(debug)
 	default:
 		log.Panicln("Unknown semantics or not yet implemented: ", semantics)

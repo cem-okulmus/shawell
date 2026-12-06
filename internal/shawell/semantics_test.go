@@ -20,6 +20,7 @@ var allSemantics = []struct {
 	{StableCautious{}, true, false, true},
 	{SupportedBrave{}, true, true, false},
 	{SupportedCautious{}, true, true, true},
+	{GreatestFixpoint{}, true, true, false},
 }
 
 // TestSemanticsMethods checks the helper methods of every Semantics, and that the names returned by String are

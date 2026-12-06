@@ -19,6 +19,7 @@ const (
 	Invalid
 	NoModel
 	Unknown
+	NotStratified
 )
 
 type ValidationReport struct {

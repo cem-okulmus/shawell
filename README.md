@@ -148,6 +148,7 @@ The exit code reports the outcome of validation:
 | 3 | the data is not valid |
 | 4 | the shapes graph has no stable (resp. supported) model on the data |
 | 5 | the solver could not decide, e.g. because it was interrupted |
+| 6 | the chosen semantics requires a stratified SHACL document, but the input document is not stratified |
 
 ### References
 
