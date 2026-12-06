@@ -220,7 +220,7 @@ func (s ShaclDocument) Stratify() (Stratification, *NotStratifiedError) {
 
 				var cycle []string
 				// find a path from edge.to to edge.from in the scc
-				scc := sccs[sccMap[edge.from]]
+
 				visited := make(map[string]bool)
 				// find bfs path from edge.to to edge.from in the scc
 				queue := []string{edge.to}
