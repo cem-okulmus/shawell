@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"sort"
 	"strings"
 
 	"github.com/fatih/color"
@@ -48,6 +49,8 @@ type ShaclDocument struct {
 	validated        bool
 	debug            bool
 	fromGraph        string
+	strata           *Stratification     // the stratification of the shapes, if any
+	stratErr         *NotStratifiedError // the error if the shapes are not stratified
 }
 
 func (s ShaclDocument) String() string {
@@ -103,6 +106,27 @@ func (s ShaclDocument) String() string {
 				}
 			}
 		}
+
+		sb.WriteString("Strata: \n")
+		if s.strata != nil {
+			stratumMap := s.strata.stratum
+			stratumReverseMap := make(map[int][]string)
+
+			// produce reverse mapping from stratum to shapes
+			for shape, stratum := range stratumMap {
+				stratumReverseMap[stratum] = append(stratumReverseMap[stratum], shape)
+			}
+
+			for i := 0; i < s.strata.count; i++ {
+				shapes := stratumReverseMap[i+1]
+				sort.Strings(shapes)
+				sb.WriteString(fmt.Sprint("Stratum ", i+1, ": {", strings.Join(shapes, ", "), "}\n"))
+			}
+		}
+		if s.stratErr != nil {
+			sb.WriteString(fmt.Sprint("Not stratified: ", s.stratErr.Error(), "\n"))
+		}
+
 	}
 	if s.debug || demoLP {
 		sb.WriteString("\nQualnames: \n")
@@ -423,6 +447,15 @@ func GetShaclDocument(rdfGraph *rdf.Graph, fromGraph string, debug bool, semanti
 			}
 		}
 	}
+
+	// compute stratification of the shapes, if possible
+	strata, stratErr := out.Stratify()
+	if stratErr != nil {
+		out.stratErr = stratErr
+	} else {
+		out.strata = &strata
+	}
+
 	return out
 }
 
