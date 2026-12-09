@@ -309,3 +309,12 @@ func (s ShaclDocument) Stratify() (Stratification, *NotStratifiedError) {
 		count:   count,
 	}, nil
 }
+
+// strataByLogName maps the log name of every shape to its stratum. Requires a stratified document.
+func (s ShaclDocument) strataByLogName() map[string]int {
+	out := make(map[string]int, len(s.shapeNames))
+	for name, shape := range s.shapeNames {
+		out[shape.GetLogName()] = s.strata.stratum[name]
+	}
+	return out
+}

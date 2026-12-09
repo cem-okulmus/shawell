@@ -443,7 +443,15 @@ func answerShacl(ep *SparqlEndpoint, parsedDoc ShaclDocument, config config) *Va
 		c.times = append(c.times, labelTime{time: msec, label: "Logic Program generation"})
 
 		if config.semantics.supported() {
-			lp = lp.completion(parsedDoc.shapePredicates())
+
+			switch config.semantics.(type) {
+			case GreatestFixpoint:
+				gfp := lp.gfpProgram(parsedDoc.shapePredicates(), parsedDoc.strataByLogName(), parsedDoc.strata.count) // reads the shape rules
+				lp = lp.completion(parsedDoc.shapePredicates()).Merge(gfp)                                             // guess + supported check + Π^gfp
+			default:
+				lp = lp.completion(parsedDoc.shapePredicates())
+			}
+
 		}
 
 		if debug || onlyLP {

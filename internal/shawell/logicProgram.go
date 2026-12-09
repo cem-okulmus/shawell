@@ -1060,6 +1060,13 @@ func (s *ShaclDocument) GetTargetConstraintsLPCautious(ep endpoint) (out seriali
 	return out
 }
 
+// headAtom returns the head of a rule without whitespace, and its predicate.
+func (r serialisedRule) headAtom() (atom, pred string, found bool) {
+	atom = strings.Join(strings.Fields(r.head), "")
+	pred, _, found = strings.Cut(atom, "(")
+	return atom, pred, found
+}
+
 // completion returns a program whose stable models are the supported models of p: every atom h of a shape
 // predicate is chosen freely, and is true iff one of its rule bodies holds (Clark completion). Rules for other
 // predicates are kept as they are.
@@ -1071,19 +1078,21 @@ func (p serialisedProgram) completion(shapePreds map[string]bool) (out serialise
 
 	for _, rule := range p.rules {
 
-		key := strings.Join(strings.Fields(rule.head), "")
-		headAtom, _, found := strings.Cut(key, "(")
+		// key := strings.Join(strings.Fields(rule.head), "")
+		// headAtom, _, found := strings.Cut(key, "(")
 
-		if !found || !shapePreds[headAtom] { // unaffected rule, so we keep it as-is
+		atom, pred, found := rule.headAtom()
+
+		if !found || !shapePreds[pred] { // unaffected rule, so we keep it as-is
 			out.rules = append(out.rules, rule)
 			continue
 		}
 
-		if _, seen := bodyMap[key]; !seen {
-			order = append(order, key)
+		if _, seen := bodyMap[atom]; !seen {
+			order = append(order, atom)
 		}
 
-		bodyMap[key] = append(bodyMap[key], rule.body)
+		bodyMap[atom] = append(bodyMap[atom], rule.body)
 
 	}
 
@@ -1112,6 +1121,52 @@ func (p serialisedProgram) completion(shapePreds map[string]bool) (out serialise
 			body: []string{"sup_" + shape, "not " + shape},
 		})
 	}
+
+	return out
+}
+
+// gfpProgram returns Π^gfp of the CoGSL note (Section 4) for the shape rules of p: per stratum, the iterates
+// s^(0) … s^(M) of every shape, starting from its candidate atoms, and the denials tying each guessed shape atom to
+// s^(M). p must be the program before completion. stratum maps shape predicates (log names) to their stratum.
+func (p serialisedProgram) gfpProgram(shapePreds map[string]bool, stratum map[string]int, count int) (out serialisedProgram) {
+
+	// // keep track of the rule bodies for each shape atom
+	// bodyMap := make(map[string][][]string)
+
+	// // keep track of auxililary rules, as they also need to be iterated over
+	// auxillaryRules map[string][][]string := make(map[string][][]string)
+
+	// var order []string // keys in order of first appearance, so the output is deterministic
+
+	// for _, rule := range p.rules {
+
+	// 	atom, pred, _ := rule.headAtom()
+	// 	if i, isShape := stratum[pred]; isShape {
+	// 		// shape rule of stratum i: group by atom, as completion does with bodyMap and order
+
+	// 		if !shapePreds[pred] { // unaffected rule, so we keep it as-is
+	// 			out.rules = append(out.rules, rule)
+	// 			continue
+	// 		}
+
+	// 		if _, seen := bodyMap[atom]; !seen {
+	// 			order = append(order, atom)
+	// 		}
+
+	// 		var predPattern = regexp.MustCompile(`([A-Za-z_][A-Za-z0-9_]*)\s*\(`)
+
+	// 		matchedGroups := predPattern.FindAllStringSubmatch(literal, -1)
+
+	// 		ruleBodies = append(ruleBodies, rule.body)
+
+	// 		bodyMap[atom] = append(bodyMap[atom], rule.body)
+
+	// 	}
+
+	// 	// keep other auxillary rules and facts around
+	// 	out.rules = append(out.rules, rule)
+
+	// }
 
 	return out
 }
