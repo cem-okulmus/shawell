@@ -17,6 +17,29 @@ import (
 	rdf "github.com/cem-okulmus/rdf2go-1"
 )
 
+// testSymbol is a bare symbol, printed as its name: a predicate, or a focus node that the tests name directly
+// instead of encoding an RDF term.
+func testSymbol(name string) RuleTerm { return RuleTerm{Kind: TermSymbol, Name: name} }
+
+// ruleAsLiterals gives a rule as its head (empty for a constraint) followed by its body literals, which is how
+// solveWithClingoArgs takes rules.
+func ruleAsLiterals(r Rule) []string {
+	out := []string{""}
+	if r.Head != nil {
+		out[0] = r.Head.StringGeneral(false)
+	}
+	for _, a := range r.Body.Atoms {
+		out = append(out, a.StringGeneral(false))
+	}
+	for _, a := range r.Body.NegatedAtoms {
+		out = append(out, "not "+a.StringGeneral(false))
+	}
+	for _, c := range r.Body.Comparisons {
+		out = append(out, c.StringGeneral(false))
+	}
+	return out
+}
+
 func TestExpandRulesOrKeepsExistingRules(t *testing.T) {
 	oldRenameMap, oldReverseMap := renameMap, reverseMap
 	oldCount, oldOrVar := theCount, orVar
@@ -47,22 +70,22 @@ func TestExpandRulesOrKeepsExistingRules(t *testing.T) {
 				},
 			},
 		},
-		"head",
-		"focus",
+		testSymbol("head"),
+		testSymbol("focus"),
 	)
 
-	var headRule *serialisedRule
+	var headRule *Rule
 	for i := range rules {
-		if rules[i].head == "head(focus)" {
+		if rules[i].Head != nil && rules[i].Head.Key() == "head(focus)" {
 			headRule = &rules[i]
 			break
 		}
 	}
 	if headRule == nil {
-		t.Fatalf("expected expanded rules to keep the primary head rule, got %#v", rules)
+		t.Fatalf("expected expanded rules to keep the primary head rule, got:\n%s", Program{Rules: rules})
 	}
 
-	body := strings.Join(headRule.body, ",")
+	body := headRule.Body.StringGeneral(false)
 	if !strings.Contains(body, "shape1(") {
 		t.Fatalf("expected primary rule to keep existing dependency body, got %q", body)
 	}
@@ -332,7 +355,7 @@ func checkExpansions(t *testing.T, exps []expansion, inner []innerShape, shapes 
 	worlds, sizes := allWorlds(shapes, maxValues)
 
 	var program strings.Builder
-	worldRules := make([][]serialisedRule, len(worlds))
+	worldRules := make([][]Rule, len(worlds))
 	type check struct {
 		atom     string
 		expected bool
@@ -366,7 +389,7 @@ func checkExpansions(t *testing.T, exps []expansion, inner []innerShape, shapes 
 			for v := 0; v < n; v++ {
 				full[in.id][v] = conforms([]depSpec{in.dep}, []int{0}, 1, valueWorld(w, v))
 				rules := expandRules([]rdf.Term{values[v]}, []int{0}, []dependency{in.dep.dependency()},
-					fmt.Sprint("shape", in.id), rewrite(values[v]))
+					testSymbol(fmt.Sprint("shape", in.id)), constTerm(values[v]))
 				worldRules[wi] = append(worldRules[wi], rules...)
 			}
 		}
@@ -376,7 +399,7 @@ func checkExpansions(t *testing.T, exps []expansion, inner []innerShape, shapes 
 			for _, d := range e.deps {
 				deps = append(deps, d.dependency())
 			}
-			rules := expandRules(values, e.cols, deps, e.header, element)
+			rules := expandRules(values, e.cols, deps, testSymbol(e.header), testSymbol(element))
 			worldRules[wi] = append(worldRules[wi], rules...)
 			checks[wi] = append(checks[wi], check{
 				atom:     fmt.Sprintf("%s(%s)", e.header, element),
@@ -384,7 +407,7 @@ func checkExpansions(t *testing.T, exps []expansion, inner []innerShape, shapes 
 			})
 		}
 
-		program.WriteString(serialisedProgram{rules: worldRules[wi]}.String())
+		program.WriteString(Program{Rules: worldRules[wi]}.String())
 	}
 
 	trueAtoms, undefAtoms := solveWithDLV(t, program.String())
@@ -398,7 +421,7 @@ func checkExpansions(t *testing.T, exps []expansion, inner []innerShape, shapes 
 			} else if got != c.expected {
 				failures = append(failures, fmt.Sprintf("%s: got %v, expected %v\n\t\tworld: %s\n\t\trules:\n\t\t%s",
 					c.atom, got, c.expected, describeWorld(worlds[wi], sizes[wi]),
-					strings.ReplaceAll(serialisedProgram{rules: worldRules[wi]}.String(), "\n", "\n\t\t")))
+					strings.ReplaceAll(Program{Rules: worldRules[wi]}.String(), "\n", "\n\t\t")))
 			}
 		}
 	}
@@ -1454,7 +1477,7 @@ type cautiousShape struct {
 // cautiousCall1 builds the target constraint program for the given shapes, merges it with rules,
 // and solves the result. In rules, the constant $x stands for the encoding of the focus node x.
 // It returns the solver outcome and the constraint program itself.
-func cautiousCall1(t *testing.T, extra []string, shapes []cautiousShape, rules ...[]string) (clingoOutcome, serialisedProgram) {
+func cautiousCall1(t *testing.T, extra []string, shapes []cautiousShape, rules ...[]string) (clingoOutcome, Program) {
 	t.Helper()
 	oldRenameMap, oldReverseMap, oldCount := renameMap, reverseMap, theCount
 	defer func() { renameMap, reverseMap, theCount = oldRenameMap, oldReverseMap, oldCount }()
@@ -1490,8 +1513,8 @@ func cautiousCall1(t *testing.T, extra []string, shapes []cautiousShape, rules .
 		}
 		all = append(all, rule)
 	}
-	for _, r := range constraints.rules {
-		all = append(all, append([]string{r.head}, r.body...))
+	for _, r := range constraints.Rules {
+		all = append(all, ruleAsLiterals(r))
 	}
 
 	return solveWithClingoArgs(t, extra, all...), constraints
@@ -1631,16 +1654,18 @@ func TestClingoModelCountMatchesDLV(t *testing.T) {
 		rdf.Resource{URI: "http://example.com/v0"},
 		rdf.Resource{URI: "http://example.com/v1"},
 	}
-	v0, v1 := rewrite(values[0]), rewrite(values[1])
 
 	// head(focus) holds iff exactly one value node conforms to shape1; shape1(v1) is a fact, and
 	// shape1(v0) is decided by an even loop with shape2(v0).
-	program := serialisedProgram{rules: expandRules(values, []int{0},
-		[]dependency{qual1(1, 1, 1).dependency()}, "head", "focus")}
-	program.rules = append(program.rules,
-		serialisedRule{head: fmt.Sprintf("shape1(%s)", v1)},
-		serialisedRule{head: fmt.Sprintf("shape1(%s)", v0), body: []string{fmt.Sprintf("not shape2(%s)", v0)}},
-		serialisedRule{head: fmt.Sprintf("shape2(%s)", v0), body: []string{fmt.Sprintf("not shape1(%s)", v0)}},
+	program := Program{Rules: expandRules(values, []int{0},
+		[]dependency{qual1(1, 1, 1).dependency()}, testSymbol("head"), testSymbol("focus"))}
+	shape1v1 := symAtom("shape1", constTerm(values[1]))
+	shape1v0 := symAtom("shape1", constTerm(values[0]))
+	shape2v0 := symAtom("shape2", constTerm(values[0]))
+	program.Add(
+		Rule{Head: &shape1v1},
+		Rule{Head: &shape1v0, Body: RuleBody{NegatedAtoms: []RuleAtom{shape2v0}}},
+		Rule{Head: &shape2v0, Body: RuleBody{NegatedAtoms: []RuleAtom{shape1v0}}},
 	)
 	text := program.String()
 

@@ -495,239 +495,140 @@ var (
 	orVar   = 1
 )
 
-// expandRules generates logic program rules for handling SHACL constraints.
-// It creates rules that encode the logical conditions.
-func expandRules(valuesSlice []rdf.Term, indices []int, deps []dependency, header, element string) []serialisedRule {
-
-	// the single core rule that can assign shape "header" to element
-	coreRule := serialisedRule{head: fmt.Sprint(header, "(", element, ")")}
-
-	// these are needed for or, xone and qualifiedShape
-	var externalRules []serialisedRule
-
-	for _, i := range indices {
-		switch deps[i].mode {
-		case and, node, property: // should be ok?
-			var body []string
-
-			for _, ref := range deps[i].name {
-				for _, v := range valuesSlice {
-					body = append(body, fmt.Sprint(ref.GetLogName(), "(", rewrite(v), ")"))
-				}
-			}
-
-			coreRule.body = append(coreRule.body, body...)
-
-		case or:
-			var bodyOr []string
-
-			var orRules []serialisedRule
-
-			// var bodyOne []string
-			for _, v := range valuesSlice {
-				bodyOr = append(bodyOr, fmt.Sprint("orShape", orVar, "(", rewrite(v), ")"))
-
-				for _, ref := range deps[i].name {
-					orRules = append(orRules, serialisedRule{
-						head: fmt.Sprint("orShape", orVar, "(", rewrite(v), ")"),
-						body: []string{fmt.Sprint(ref.ref.GetLogName(), "(", rewrite(v), ")")},
-					})
-				}
-			}
-
-			coreRule.body = append(coreRule.body, bodyOr...)
-
-			// adding the value-specific or rules
-			externalRules = append(externalRules, orRules...)
-
-			orVar++
-		case not:
-			ref := deps[i].name[0].GetLogName() // not has only singular reference (in current design)
-
-			var body []string
-			for _, v := range valuesSlice {
-				body = append(body, fmt.Sprint("not ", ref, "(", rewrite(v), ")"))
-			}
-
-			coreRule.body = append(coreRule.body, body...)
-
-		case xone: // will require some simple combinatorics
-
-			var refs []string
-
-			for k := range deps[i].name {
-				refs = append(refs, deps[i].name[k].GetLogName())
-			}
-
-			var genericXONErules []serialisedRule
-
-			headXONEgeneric := fmt.Sprint("xone_term_", xoneVar, "( VAR )")
-
-			// Produce all valid combinations, to satisfy XONE,
-			// where all the refs are negated, except one,
-			// hence "exactly one" is true
-			for k := range refs {
-				var body []string
-
-				for j := range refs {
-					var presPos string
-
-					if j != k {
-						presPos = " not "
-					}
-					body = append(body, fmt.Sprint(presPos, refs[j], "( VAR )"))
-				}
-				genericXONErules = append(genericXONErules, serialisedRule{head: headXONEgeneric, body: body})
-			}
-
-			// produce bound rules
-			var boundRules []serialisedRule
-
-			for v := range valuesSlice {
-				for r := range genericXONErules {
-					boundRules = append(boundRules, genericXONErules[r].rewrite("VAR", rewrite(valuesSlice[v]))) // #nosec G602 -- v ranges over valuesSlice
-				}
-			}
-
-			var specificXONErule serialisedRule
-
-			specificXONErule.head = fmt.Sprint("xone_", xoneVar, "( ", element, " )")
-
-			for v := range valuesSlice {
-				specificXONErule.body = append(specificXONErule.body, fmt.Sprint("xone_term_", xoneVar, "( ", rewrite(valuesSlice[v]), " )"))
-			}
-
-			// attach the XONE shape predicate to core rule
-			coreRule.body = append(coreRule.body, specificXONErule.head)
-
-			// add XONE rules to the pile of external rules
-			externalRules = append(externalRules, boundRules...)
-			externalRules = append(externalRules, specificXONErule)
-
-			xoneVar++
-		case qualified: // will require crazy combinatorics
-			ref := deps[i].name[0].GetLogName() // like not, qualified can only have single reference
-
-			// When disjoint, any node matching a sibling qualified shape is excluded from counting.
-			// Siblings refs are computed in GetShaclDocument
-			var siblingRefs []string
-			if deps[i].disjoint {
-				for _, sib := range deps[i].siblings {
-					siblingRefs = append(siblingRefs, sib.GetLogName())
-				}
-			}
-
-			mark := fmt.Sprint("qual", qual)
-			atLeast := fmt.Sprint("atLeast", qual)
-			qualHead := fmt.Sprint(mark, "head(", element, ")")
-
-			qual++
-
-			// attach to core rule
-			coreRule.body = append(coreRule.body, qualHead)
-			// attach the counting rules
-			externalRules = append(externalRules,
-				addCountingRules(deps[i].min, deps[i].max, mark, atLeast, qualHead, ref, valuesSlice, siblingRefs)...)
-
-		}
-	}
-
-	return append(externalRules, coreRule)
-}
-
-func addCountingRules(minVal, maxVal int, mark, atLeast, qualHead, ref string, valuesSlice []rdf.Term, siblingRefs []string) (out []serialisedRule) {
-	var tmp string
+func addCountingRules(minVal, maxVal int, mark, atLeast string, qualHead RuleAtom, ref string, valuesSlice []rdf.Term, siblingRefs []string) (out []Rule) {
+	var tmp RuleBody
 
 	if minVal != 0 {
 		if maxVal != -1 {
-			tmp = fmt.Sprint(atLeast, "Un(", minVal, "), not ", atLeast, "Un(", maxVal+1, ")")
+			// tmp = fmt.Sprint(atLeast, "Un(", minVal, "), not ", atLeast, "Un(", maxVal+1, ")")
+			tmp = RuleBody{
+				Atoms:        []RuleAtom{symAtom(atLeast+"Un", intTerm(minVal))},
+				NegatedAtoms: []RuleAtom{symAtom(atLeast+"Un", intTerm(maxVal+1))},
+			}
 		} else {
-			tmp = fmt.Sprint(atLeast, "Un(", minVal, ")")
+			// tmp = fmt.Sprint(atLeast, "Un(", minVal, ")")
+			tmp = RuleBody{
+				Atoms: []RuleAtom{symAtom(atLeast+"Un", intTerm(minVal))},
+			}
 		}
 	} else {
 		if maxVal != -1 {
-			tmp = fmt.Sprint("not ", atLeast, "Un(", maxVal+1, ")")
+			// tmp = fmt.Sprint("not ", atLeast, "Un(", maxVal+1, ")")
+			tmp = RuleBody{
+				NegatedAtoms: []RuleAtom{symAtom(atLeast+"Un", intTerm(maxVal+1))},
+			}
 		} else {
-			tmp = "" // empty since trivially satisfied
+			tmp = RuleBody{} // empty since trivially satisfied
 		}
 	}
 
-	qualifiedRule := serialisedRule{
-		head: qualHead,
-		body: strings.Split(tmp, ", "),
+	qualifiedRule := Rule{
+		Head: &qualHead,
+		Body: tmp,
 	}
 
-	if tmp == "" { // make rule body empty when the tmp body is just ""
-		qualifiedRule.body = nil
-	}
+	// if tmp.Len() == 0 { // make rule body empty when the tmp body is just ""
+	// 	qualifiedRule.Body = RuleBody{}
+	// }
+
+	Zero := intTerm(0)
+	One := intTerm(1)
 
 	out = append(out, qualifiedRule)
 	// attach facts to values to mark for counting
 	for i, v := range valuesSlice {
-		v1 := rewrite(v)
+
 		if i == 0 {
+			tmpHead := symAtom(mark, Zero, constTerm(v))
 			out = append(out,
-				serialisedRule{head: fmt.Sprint(mark, "(", 0, ", ", v1, ")")})
+				Rule{
+					Head: &tmpHead,
+				},
+			)
 			if i != len(valuesSlice)-1 {
-				// #nosec G602 -- guarded by i != len-1
-				v2 := rewrite(valuesSlice[i+1])
-				out = append(out, serialisedRule{
-					head: fmt.Sprint(mark, "(", v1, ", ", v2, ")"),
-				})
+				tmpHead := symAtom(mark, constTerm(v), constTerm(valuesSlice[i+1]))
+				out = append(out,
+					Rule{
+						Head: &tmpHead,
+					},
+				)
 			}
 
 		} else if i == len(valuesSlice)-1 {
-			out = append(out, serialisedRule{
-				head: fmt.Sprint(mark, "(", v1, ", ", 1, ")"),
-			})
+			tmpHead := symAtom(mark, constTerm(v), One)
+			out = append(out,
+				Rule{
+					Head: &tmpHead,
+				},
+			)
 		} else {
-			v2 := rewrite(valuesSlice[i+1]) //gosec:disable G602 -- else-branch: i < len-1
-			out = append(out, serialisedRule{
-				head: fmt.Sprint(mark, "(", v1, ", ", v2, ")"),
-			})
+			tmpHead := symAtom(mark, constTerm(v), constTerm(valuesSlice[i+1]))
+
+			out = append(out,
+				Rule{
+					Head: &tmpHead,
+				},
+			)
 		}
 	}
 
 	// AtLeastRules
-	out = append(out, serialisedRule{
-		head: fmt.Sprint(atLeast, "(X,0)"),
-		body: []string{fmt.Sprint(mark, "(0,X)")},
-	})
-	bodyBase1 := []string{
-		fmt.Sprint(mark, "(0,X) "),
-		fmt.Sprint(ref, "(X)"),
-	}
-	for _, sib := range siblingRefs {
-		bodyBase1 = append(bodyBase1, fmt.Sprint("not ", sib, "(X)"))
-	}
-	out = append(out, serialisedRule{
-		head: fmt.Sprint(atLeast, "(X,1)"),
-		body: bodyBase1,
-	})
-	out = append(out, serialisedRule{
-		head: fmt.Sprint(atLeast, "(Y,Z)"),
-		body: []string{
-			fmt.Sprint(mark, "(X,Y) "),
-			fmt.Sprint(atLeast, "(X,Z)"),
+
+	X := varTerm("X")
+	Y := varTerm("Y")
+	Z := varTerm("Z")
+
+	tmpHead := symAtom(atLeast, X, Zero)
+	out = append(out, Rule{
+		// head: fmt.Sprint(atLeast, "(X,0)"),
+		Head: atomPtr(tmpHead),
+		// body: []string{fmt.Sprint(mark, "(0,X)")},
+		Body: RuleBody{
+			Atoms: []RuleAtom{symAtom(mark, Zero, X)},
 		},
 	})
-	bodyStep := []string{
-		fmt.Sprint(mark, "(X,Y) "),
-		fmt.Sprint(atLeast, "(X,Z)"),
-		fmt.Sprint(ref, "(Y)"),
+	// fmt.Sprint(mark, "(0,X) "),
+	// fmt.Sprint(ref, "(X)"),
+	body := RuleBody{
+		Atoms: []RuleAtom{symAtom(mark, Zero, X), symAtom(ref, X)},
 	}
 	for _, sib := range siblingRefs {
-		bodyStep = append(bodyStep, fmt.Sprint("not ", sib, "(Y)"))
+		// bodyBase1 = append(bodyBase1, fmt.Sprint("not ", sib, "(X)"))
+		body.AddNeg(symAtom(sib, X))
 	}
-	out = append(out, serialisedRule{
-		head: fmt.Sprint(atLeast, "(Y,Z+1)"),
-		body: bodyStep,
+	tmpHead = symAtom(atLeast, X, One)
+	out = append(out, Rule{
+		Head: atomPtr(tmpHead),
+		Body: body,
 	})
 
-	out = append(out, serialisedRule{
-		head: fmt.Sprint(atLeast, "Un(Y)"),
-		body: []string{
-			fmt.Sprint(atLeast, "(X,Y)"),
+	tmpHead = symAtom(atLeast, Y, Z)
+	out = append(out, Rule{
+		Head: atomPtr(tmpHead),
+		Body: RuleBody{
+			Atoms: []RuleAtom{symAtom(mark, X, Y), symAtom(atLeast, X, Z)},
+		},
+	})
+	bodyStep := RuleBody{
+		Atoms: []RuleAtom{symAtom(mark, X, Y), symAtom(atLeast, X, Z), symAtom(ref, Y)},
+	}
+	for _, sib := range siblingRefs {
+		// bodyStep = append(bodyStep, fmt.Sprint("not ", sib, "(Y)"))
+		bodyStep.AddNeg(symAtom(sib, Y))
+	}
+	tmpTerm := varTerm("Z")
+	tmpTerm.Offset = 1
+	tmpHead = symAtom(atLeast, Y, tmpTerm)
+	out = append(out, Rule{
+		Head: atomPtr(tmpHead),
+		Body: bodyStep,
+	})
+
+	tmpHead = symAtom(atLeast+"Un", Y)
+	out = append(out, Rule{
+		Head: atomPtr(tmpHead),
+		Body: RuleBody{
+			Atoms: []RuleAtom{symAtom(atLeast, X, Y)},
 		},
 	})
 
@@ -761,7 +662,7 @@ func (s ShaclDocument) GetLogNameFromQualName(name string) (string, error) {
 
 // TableToLP converts a table representation of conditional answers into logic program rules.
 // Each row in the table becomes facts or rules in the generated program.
-func (s ShaclDocument) TableToLP(tablePreCast Table[rdf.Term], deps []dependency, internalDeps bool) (out serialisedProgram) {
+func (s ShaclDocument) TableToLP(tablePreCast Table[rdf.Term], deps []dependency, internalDeps bool) (out Program) {
 	table, ok := tablePreCast.(*GroupedTable[rdf.Term])
 	if !ok {
 		log.Panicln("Passed a non-group Tabled")
@@ -783,8 +684,11 @@ func (s ShaclDocument) TableToLP(tablePreCast Table[rdf.Term], deps []dependency
 	headerName, err := s.GetLogNameFromQualName(header[0])
 	check(err)
 
-	head := headerName + " (  VAR )"
-	var body []string
+	v := varTerm("VAR")
+
+	// head := headerName + " (  VAR )"
+	headAtom := symAtom(headerName, v)
+	var body RuleBody
 
 	depMap := make(map[int]int)
 	attrMap := make(map[int][]int)
@@ -792,7 +696,8 @@ func (s ShaclDocument) TableToLP(tablePreCast Table[rdf.Term], deps []dependency
 	numMatched := 0
 
 	if internalDeps {
-		body = append(body, headerName+"intern(  VAR )")
+		// body = append(body, headerName+"intern(  VAR )")
+		body.AddPos(symAtom(headerName+"intern", v))
 
 		for i := range deps {
 			if !deps[i].external {
@@ -801,7 +706,6 @@ func (s ShaclDocument) TableToLP(tablePreCast Table[rdf.Term], deps []dependency
 				numMatched++
 			}
 		}
-
 	}
 
 	for j, attr := range header {
@@ -814,7 +718,8 @@ func (s ShaclDocument) TableToLP(tablePreCast Table[rdf.Term], deps []dependency
 		attrName, err := s.GetLogNameFromQualName(attr)
 		check(err)
 
-		body = append(body, attrName+"( VAR )")
+		// body = append(body, attrName+"( VAR )")
+		body.AddPos(symAtom(attrName, v))
 
 		matchingDepFound := false
 		for i := range deps {
@@ -851,42 +756,52 @@ func (s ShaclDocument) TableToLP(tablePreCast Table[rdf.Term], deps []dependency
 		log.Panicln("Couldn't find a matching attribute for every dep")
 	}
 
-	generalRule := serialisedRule{head: head, body: body}
+	generalRule := Rule{
+		Head: &headAtom,
+		Body: body,
+	}
 
 	// fmt.Println("Gotten general rule", generalRule)
 
 	// check if generalRule contains its own head in the body, if so skip this rule alltogether
-	selfRule := slices.Contains(body, headerName+"( VAR )")
+	// selfRule := slices.Contains(body, headerName+"( VAR )")
+	// selfRule := body.Contains(symAtom(headerName, v))
+
+	selfRule := generalRule.IsSelfRule()
 
 	if len(table.group) < 1 {
 
 		iterChan := table.IterTargets()
 
 		for element := range iterChan {
-			generalRuleNew := generalRule.rewrite("VAR", rewrite(element))
+			// generalRuleNew := generalRule.rewrite("VAR", rewrite(element))
+
+			generalRuleNew := generalRule.Rewrite("VAR", constTerm(element))
 			if !selfRule {
-				out.rules = append(out.rules, generalRuleNew)
+				out.Rules = append(out.Rules, generalRuleNew)
 			}
 			// var tempRules []serialisedRule // collection of all rules generated so far
 			// expandRules for target if InternDep
-			tempRules := expandRules([]rdf.Term{element}, attrMap[0], deps, headerName+"intern", rewrite(element))
+			tempRules := expandRules([]rdf.Term{element}, attrMap[0], deps, symTerm(headerName+"intern"), constTerm(element))
 
-			out.rules = append(out.rules, tempRules...)
+			out.Add(tempRules...)
 		}
 	} else {
 		for element, groupMap := range table.group {
 			// element := row[0].RawValue()
 
-			generalRuleNew := generalRule.rewrite("VAR", rewrite(element))
+			generalRuleNew := generalRule.Rewrite("VAR", constTerm(element))
+			// generalRuleNew := generalRule.rewrite("VAR", rewrite(element))
+
 			if !selfRule {
-				out.rules = append(out.rules, generalRuleNew)
+				out.Add(generalRuleNew)
 			}
 
-			var tempRules []serialisedRule // collection of all rules generated so far
+			var tempRules []Rule // collection of all rules generated so far
 
 			// expandRules for target if InternDep
 			if internalDeps {
-				tempRules = expandRules([]rdf.Term{element}, attrMap[0], deps, headerName+"intern", rewrite(element))
+				tempRules = expandRules([]rdf.Term{element}, attrMap[0], deps, symTerm(headerName+"intern"), constTerm(element))
 			}
 
 			// for _, groupMap := range  {
@@ -894,11 +809,11 @@ func (s ShaclDocument) TableToLP(tablePreCast Table[rdf.Term], deps []dependency
 				headerIndexName, err := s.GetLogNameFromQualName(header[index])
 				check(err)
 
-				tempRules = append(tempRules, expandRules(values, attrMap[index], deps, headerIndexName, rewrite(element))...)
+				tempRules = append(tempRules, expandRules(values, attrMap[index], deps, symTerm(headerIndexName), constTerm(element))...)
 			}
 			// }
 
-			out.rules = append(out.rules, tempRules...)
+			out.Add(tempRules...)
 		}
 	}
 
@@ -907,20 +822,19 @@ func (s ShaclDocument) TableToLP(tablePreCast Table[rdf.Term], deps []dependency
 
 // FactsToLP converts a unary table (single column) of facts into logic program facts.
 // Panics if the input table has more than one column.
-func (s ShaclDocument) FactsToLP(table Table[rdf.Term]) (out serialisedProgram) {
+func (s ShaclDocument) FactsToLP(table Table[rdf.Term]) (out Program) {
 	header := table.GetHeader()
 	if len(header) != 1 {
 		log.Panic("FactsToLP requires unary table as input.")
 	}
-
-	// shape := header[0]
 
 	// need to this nonsense, since the head variable needs more complex logic to handle (sadly)
 	headerName, err := s.GetLogNameFromQualName(header[0])
 	check(err)
 
 	for row := range table.IterRows() {
-		out.rules = append(out.rules, serialisedRule{head: fmt.Sprint(headerName, "(", rewrite(row[0]), ")")})
+		tmpHead := symAtom(headerName, constTerm(row[0]))
+		out.Add(Rule{Head: &tmpHead})
 	}
 
 	return out
@@ -928,7 +842,7 @@ func (s ShaclDocument) FactsToLP(table Table[rdf.Term]) (out serialisedProgram) 
 
 // GetOneLP generates a logic program encoding all constraints for a single named shape.
 // Returns the combined program with facts and rules for the shape and its dependencies.
-func (s ShaclDocument) GetOneLP(name string) (out serialisedProgram) {
+func (s ShaclDocument) GetOneLP(name string) (out Program) {
 	if !s.answered {
 		log.Panicln("Cannot produce logic programs, before conditional answers have been computed.")
 	}
@@ -977,7 +891,7 @@ func (s ShaclDocument) GetOneLP(name string) (out serialisedProgram) {
 
 // GetAllLPs generates a logic program encoding all constraints for all shapes in the document.
 // Returns a unified program that can be sent to the DLV solver.
-func (s ShaclDocument) GetAllLPs() (out serialisedProgram) {
+func (s ShaclDocument) GetAllLPs() (out Program) {
 	for name, value := range s.shapeNames {
 
 		// fmt.Println("Producing LP for shape ", value.GetQualName())
@@ -990,7 +904,7 @@ func (s ShaclDocument) GetAllLPs() (out serialisedProgram) {
 
 		// fmt.Println("For shape ", value.GetQualName(), " I got the program ", outTmp, "  with ", len(outTmp.rules))
 
-		out.rules = append(out.rules, outTmp.rules...)
+		out.Rules = append(out.Rules, outTmp.Rules...)
 	}
 
 	return out
@@ -998,7 +912,7 @@ func (s ShaclDocument) GetAllLPs() (out serialisedProgram) {
 
 // GetTargetConstraintsLP generates a logic program encoding all constraints for all target shapes in the document.
 // For every target atom t, it will add a rule of the form :- not t. to ensure that the target is satisfied in the stable model.
-func (s *ShaclDocument) GetTargetConstraintsLP(ep endpoint) (out serialisedProgram) {
+func (s *ShaclDocument) GetTargetConstraintsLP(ep endpoint) (out Program) {
 
 	s.MaterialiseTargets(ep)
 
@@ -1013,7 +927,11 @@ func (s *ShaclDocument) GetTargetConstraintsLP(ep endpoint) (out serialisedProgr
 
 		// this may produce dupliate entries, but that will not affect the logic program, since duplicates are ignored by the solver
 		for row := range targetTable.IterRows() {
-			out.rules = append(out.rules, serialisedRule{head: "", body: []string{fmt.Sprint("not ", value.GetLogName(), "(", rewrite(row[0]), ")")}})
+			// out.rules = append(out.rules, serialisedRule{head: "", body: []string{fmt.Sprint("not ", value.GetLogName(), "(", rewrite(row[0]), ")")}})
+
+			out.Add(Rule{Body: RuleBody{
+				NegatedAtoms: []RuleAtom{symAtom(value.GetLogName(), constTerm(row[0]))},
+			}})
 		}
 
 	}
@@ -1023,11 +941,11 @@ func (s *ShaclDocument) GetTargetConstraintsLP(ep endpoint) (out serialisedProgr
 
 // GetTargetConstraintsLPCautious encodes a logic program to check that an LP cannot always satisfy all shape targets
 // at the same time. This is used for the stable cautious check, as part of its first call
-func (s *ShaclDocument) GetTargetConstraintsLPCautious(ep endpoint) (out serialisedProgram) {
+func (s *ShaclDocument) GetTargetConstraintsLPCautious(ep endpoint) (out Program) {
 
 	s.MaterialiseTargets(ep)
 
-	var allShapeTrueAtoms []string
+	var allShapeTrueAtoms []RuleAtom
 
 	for name, value := range s.shapeNames {
 
@@ -1037,25 +955,30 @@ func (s *ShaclDocument) GetTargetConstraintsLPCautious(ep endpoint) (out seriali
 		}
 
 		targetTable := s.targets[name]
-		var allRewrittenTargetAtoms []string
+		var allRewrittenTargetAtoms []RuleAtom
 
 		for row := range targetTable.IterRows() {
-			allRewrittenTargetAtoms = append(allRewrittenTargetAtoms, value.GetLogName()+"("+rewrite(row[0])+")")
+			// allRewrittenTargetAtoms = append(allRewrittenTargetAtoms, value.GetLogName()+"("+rewrite(row[0])+")")
+			allRewrittenTargetAtoms = append(allRewrittenTargetAtoms, symAtom(value.GetLogName(), constTerm(row[0])))
 		}
 
 		// for shape S: tgt + S is true iff all its targetAtoms are of shape S
-		out.rules = append(out.rules, serialisedRule{head: "tgt" + value.GetLogName(), body: allRewrittenTargetAtoms})
 
-		allShapeTrueAtoms = append(allShapeTrueAtoms, "tgt"+value.GetLogName())
+		tmpHead := symAtom("tgt" + value.GetLogName()) // atom with empty arg list
 
+		// out.rules = append(out.rules, Rule{head: "tgt" + value.GetLogName(), body: allRewrittenTargetAtoms})
+		out.Add(Rule{Head: &tmpHead, Body: RuleBody{Atoms: allRewrittenTargetAtoms}})
+
+		// allShapeTrueAtoms = append(allShapeTrueAtoms, "tgt"+value.GetLogName())
+		allShapeTrueAtoms = append(allShapeTrueAtoms, tmpHead)
 	}
 
 	if len(allShapeTrueAtoms) == 0 {
-		return serialisedProgram{}
+		return Program{}
 	}
 
 	// constraint: do not make all shapes true at the same time
-	out.rules = append(out.rules, serialisedRule{head: "", body: allShapeTrueAtoms})
+	out.Rules = append(out.Rules, Rule{Body: RuleBody{Atoms: allShapeTrueAtoms}})
 
 	return out
 }

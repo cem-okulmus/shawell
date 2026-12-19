@@ -31,6 +31,16 @@ type RuleTerm struct {
 	Int    int      // TermInteger
 }
 
+func (t RuleTerm) Equal(o RuleTerm) bool {
+	if t.Kind != o.Kind || t.Name != o.Name || t.Offset != o.Offset || t.Int != o.Int {
+		return false
+	}
+	if t.Value == nil || o.Value == nil {
+		return t.Value == o.Value
+	}
+	return t.Value.Equal(o.Value)
+}
+
 func (r RuleTerm) StringGeneral(notation bool) (out string) {
 
 	switch r.Kind {
@@ -78,6 +88,11 @@ type RuleAtom struct {
 	Kind AtomKind
 	Pred RuleTerm // TermSymbol or TermConstant (an IRI)
 	Args []RuleTerm
+}
+
+func (a RuleAtom) Equal(o RuleAtom) bool {
+	return a.Kind == o.Kind && a.Pred.Equal(o.Pred) &&
+		slices.EqualFunc(a.Args, o.Args, RuleTerm.Equal)
 }
 
 func (r RuleAtom) StringGeneral(notation bool) (out string) {
@@ -197,6 +212,24 @@ type RuleBody struct { // unchanged from shawellRules
 	Comparisons  []RuleComparison
 }
 
+// Contains check if the RuleBody contains the atom, either
+// positively or negatively
+func (r RuleBody) Contains(atom RuleAtom) bool {
+	return slices.ContainsFunc(r.Atoms, atom.Equal) || slices.ContainsFunc(r.NegatedAtoms, atom.Equal)
+}
+
+func (r *RuleBody) AddPos(atom ...RuleAtom) {
+	r.Atoms = append(r.Atoms, atom...)
+}
+
+func (r *RuleBody) AddNeg(atom ...RuleAtom) {
+	r.NegatedAtoms = append(r.NegatedAtoms, atom...)
+}
+
+func (r *RuleBody) AddComp(comp ...RuleComparison) {
+	r.Comparisons = append(r.Comparisons, comp...)
+}
+
 func (r RuleBody) Len() int {
 	return len(r.Atoms) + len(r.NegatedAtoms) + len(r.Comparisons)
 }
@@ -279,6 +312,14 @@ func (r Rule) StringGeneral(notation bool) (out string) {
 	return stratum + headString + bodyString + " ."
 }
 
+func (r Rule) Rewrite(key string, value RuleTerm) Rule {
+	rewrMap := make(map[string]RuleTerm)
+
+	rewrMap[key] = value
+
+	return r.Substitute(rewrMap)
+}
+
 func (r Rule) Substitute(substituion map[string]RuleTerm) (out Rule) {
 
 	out = r
@@ -326,6 +367,19 @@ func (r Rule) IsSelfRule() bool {
 
 type Program struct {
 	Rules []Rule
+}
+
+func (p Program) Merge(other Program) (out Program) {
+	out.Rules = make([]Rule, len(p.Rules))
+
+	copy(out.Rules, p.Rules)
+
+	out.Rules = append(out.Rules, other.Rules...)
+	return out
+}
+
+func (p *Program) Add(r ...Rule) {
+	p.Rules = append(p.Rules, r...)
 }
 
 func (p Program) StringGeneral(notation bool) string {
@@ -511,4 +565,285 @@ func runDLVText(lp string, debug, nofacts bool) LPOutput {
 	}
 
 	return parsedDLVOutput
+}
+
+func constTerm(v rdf.Term) RuleTerm {
+	return RuleTerm{
+		Kind:  TermConstant,
+		Value: v,
+	}
+}
+
+func intTerm(n int) RuleTerm {
+	return RuleTerm{Kind: TermInteger, Int: n}
+}
+
+func symTerm(name string) RuleTerm {
+	return RuleTerm{Kind: TermSymbol, Name: name}
+}
+
+// atomPtr returns a pointer to a copy of a, so that reusing the variable a came from cannot change a rule's head.
+func atomPtr(a RuleAtom) *RuleAtom {
+	return &a
+}
+
+func varTerm(v string) RuleTerm {
+	return RuleTerm{
+		Kind: TermVariable,
+		Name: v,
+	}
+}
+
+func symAtom(name string, args ...RuleTerm) RuleAtom {
+	return RuleAtom{
+		Kind: AtomGeneral,
+		Pred: RuleTerm{
+			Kind: TermSymbol,
+			Name: name,
+		},
+		Args: args,
+	}
+}
+
+// expandRules generates logic program rules for handling SHACL constraints.
+// It creates rules that encode the logical conditions.
+func expandRules(valuesSlice []rdf.Term, indices []int, deps []dependency, header, element RuleTerm) []Rule {
+
+	// the single core rule that can assign shape "header" to element
+	coreRule := Rule{
+		// head: fmt.Sprint(header, "(", element, ")")
+		Head: &RuleAtom{
+			Kind: AtomGeneral,
+			Pred: header,
+			Args: []RuleTerm{element},
+		},
+	}
+
+	// these are needed for or, xone and qualifiedShape
+	var externalRules []Rule
+
+	for _, i := range indices {
+		switch deps[i].mode {
+		case and, node, property: // should be ok?
+			var body []RuleAtom
+
+			for _, ref := range deps[i].name {
+				for _, v := range valuesSlice {
+					// body = append(body, fmt.Sprint(ref.GetLogName(), "(", rewrite(v), ")"))
+					body = append(body, symAtom(ref.GetLogName(), constTerm(v)))
+				}
+			}
+
+			// coreRule.Body.Atoms = append(coreRule.Body.Atoms, body...)
+			coreRule.Body.AddPos(body...)
+
+		case or:
+			var bodyOr []RuleAtom
+
+			var orRules []Rule
+
+			// var bodyOne []string
+			for _, v := range valuesSlice {
+				// bodyOr = append(bodyOr, fmt.Sprint("orShape", orVar, "(", rewrite(v), ")"))
+				orAtom := symAtom(fmt.Sprint("orShape", orVar), constTerm(v))
+
+				bodyOr = append(bodyOr, orAtom)
+
+				for _, ref := range deps[i].name {
+
+					bodyAtom := symAtom(ref.ref.GetLogName(), constTerm(v))
+					orRules = append(orRules, Rule{
+						// head: fmt.Sprint("orShape", orVar, "(", rewrite(v), ")"),
+						Head: atomPtr(orAtom),
+						Body: RuleBody{Atoms: []RuleAtom{bodyAtom}},
+					})
+				}
+			}
+
+			// coreRule.body = append(coreRule.body, bodyOr...)
+			coreRule.Body.AddPos(bodyOr...)
+
+			// adding the value-specific or rules
+			externalRules = append(externalRules, orRules...)
+
+			orVar++
+		case not:
+			ref := deps[i].name[0].GetLogName() // not has only singular reference (in current design)
+
+			var body []RuleAtom
+			for _, v := range valuesSlice {
+				// body = append(body, fmt.Sprint("not ", ref, "(", rewrite(v), ")"))
+				body = append(body, symAtom(ref, constTerm(v)))
+			}
+
+			coreRule.Body.AddNeg(body...)
+
+		case xone: // will require some simple combinatorics
+
+			var refs []string
+
+			for k := range deps[i].name {
+				refs = append(refs, deps[i].name[k].GetLogName())
+			}
+
+			var genericXONErules []Rule
+
+			// headXONEgeneric := fmt.Sprint("xone_term_", xoneVar, "( VAR )")
+			headXONEgeneric := symAtom(fmt.Sprint("xone_term_", xoneVar), varTerm("VAR"))
+
+			// Produce all valid combinations, to satisfy XONE,
+			// where all the refs are negated, except one,
+			// hence "exactly one" is true
+			for k := range refs {
+				var body RuleBody
+
+				for j := range refs {
+					// append all, but one atom to negated atom
+					if j != k {
+						// presPos = " not "
+						body.AddNeg(symAtom(refs[j], varTerm("VAR")))
+					} else {
+						body.AddPos(symAtom(refs[j], varTerm("VAR")))
+					}
+					// body = append(body, fmt.Sprint(presPos, refs[j], "( VAR )"))
+				}
+				genericXONErules = append(genericXONErules, Rule{Head: atomPtr(headXONEgeneric), Body: body})
+			}
+
+			// produce bound rules
+			var boundRules []Rule
+
+			for v := range valuesSlice {
+				subs := make(map[string]RuleTerm)
+				subs["VAR"] = constTerm(valuesSlice[v])
+				for r := range genericXONErules {
+					// boundRules = append(boundRules, genericXONErules[r].rewrite("VAR", rewrite(valuesSlice[v]))) // #nosec G602 -- v ranges over valuesSlice
+					boundRules = append(boundRules, genericXONErules[r].Substitute(subs))
+				}
+			}
+
+			var specificXONErule Rule
+
+			tmp := symAtom(fmt.Sprint("xone_", xoneVar), element)
+			specificXONErule.Head = &tmp
+
+			for v := range valuesSlice {
+				specificXONErule.Body.AddPos(symAtom(fmt.Sprint("xone_term_", xoneVar), constTerm(valuesSlice[v])))
+				// fmt.Sprint("xone_term_", xoneVar, "( ", rewrite(valuesSlice[v]), " )"))
+			}
+
+			// attach the XONE shape predicate to core rule
+			coreRule.Body.AddPos(*specificXONErule.Head)
+
+			// add XONE rules to the pile of external rules
+			externalRules = append(externalRules, boundRules...)
+			externalRules = append(externalRules, specificXONErule)
+
+			xoneVar++
+		case qualified: // will require crazy combinatorics
+			ref := deps[i].name[0].GetLogName() // like not, qualified can only have single reference
+
+			// When disjoint, any node matching a sibling qualified shape is excluded from counting.
+			// Siblings refs are computed in GetShaclDocument
+			var siblingRefs []string
+			if deps[i].disjoint {
+				for _, sib := range deps[i].siblings {
+					siblingRefs = append(siblingRefs, sib.GetLogName())
+				}
+			}
+
+			mark := fmt.Sprint("qual", qual)
+			atLeast := fmt.Sprint("atLeast", qual)
+			// qualHead := fmt.Sprint(mark, "head(", element, ")")
+			qualHead := symAtom(mark+"head", element)
+
+			qual++
+
+			// attach to core rule
+			coreRule.Body.AddPos(qualHead)
+			// attach the counting rules
+			externalRules = append(externalRules,
+				addCountingRules(deps[i].min, deps[i].max, mark, atLeast, qualHead, ref, valuesSlice, siblingRefs)...)
+
+		}
+	}
+
+	return append(externalRules, coreRule)
+}
+
+func (p Program) completion(shapePreds map[string]bool) (out Program) {
+
+	bodyMap := make(map[string][]RuleBody)
+	heads := make(map[string]RuleAtom)
+	var order []string // keys in order of first appearance, so the output is deterministic
+
+	for _, rule := range p.Rules {
+
+		if rule.Head == nil || rule.Choice || !shapePreds[rule.Head.Pred.Name] { // unaffected rule, so we keep it as-is
+			// out.rules = append(out.rules, rule)
+			out.Add(rule)
+			continue
+		}
+
+		key := rule.Head.Key()
+
+		if _, seen := bodyMap[key]; !seen {
+			order = append(order, key)
+			heads[key] = *rule.Head
+		}
+
+		bodyMap[key] = append(bodyMap[key], rule.Body)
+
+	}
+
+	for _, key := range order {
+
+		head := heads[key]
+		sup := head.Rename("sup_" + head.Pred.Name)
+
+		// each of the original bodies of shape now derive its support atom
+		for _, body := range bodyMap[key] {
+			out.Add(Rule{
+				Head: atomPtr(sup),
+				Body: body,
+			})
+		}
+
+		// choice atom
+		out.Add(Rule{Head: atomPtr(head), Choice: true})
+
+		// constraints that force shape atoms and their support to be equivalent
+		out.Add(Rule{
+			Body: RuleBody{
+				Atoms:        []RuleAtom{head},
+				NegatedAtoms: []RuleAtom{sup}},
+		})
+		out.Add(Rule{
+			Body: RuleBody{
+				Atoms:        []RuleAtom{sup},
+				NegatedAtoms: []RuleAtom{head}},
+		})
+	}
+
+	return out
+}
+
+func (p Program) Answer(debug bool, nofacts bool, semantics Semantics) ([]Table[rdf.Term], []Table[rdf.Term], solveStatus) {
+
+	var out LPOutput
+	var solveStatus solveStatus
+	switch semantics.(type) {
+	case WellFounded:
+		out = p.runDLV(debug, nofacts)
+		solveStatus = satisfiable
+	case StableBrave, StableCautious, SupportedBrave, SupportedCautious:
+		out, solveStatus = p.runClingo(debug)
+	default:
+		log.Panicln("Unknown semantics or not yet implemented: ", semantics)
+	}
+
+	if p.IsEmpty() {
+		return []Table[rdf.Term]{}, []Table[rdf.Term]{}, solveStatus
+	}
+	return out.ToTables(), out.UndefinedToTables(), solveStatus
 }

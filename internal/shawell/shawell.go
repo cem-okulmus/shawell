@@ -372,7 +372,7 @@ func answerShacl(ep *SparqlEndpoint, parsedDoc ShaclDocument, config config) *Va
 
 	var res bool
 	var invalidTargets map[string]Table[rdf.Term]
-	var lp serialisedProgram
+	var lp Program
 	var lpTables []Table[rdf.Term]
 
 	if parsedDoc.IsRecursive() || forceLP {
