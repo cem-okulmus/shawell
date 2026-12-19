@@ -1,20 +1,15 @@
 package shawell
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"log"
-	"os"
-	"os/exec"
 	"runtime"
-	"slices"
 	"sort"
 	"strings"
 
 	rdf "github.com/cem-okulmus/rdf2go-1"
 
-	"github.com/alecthomas/participle"
 	"github.com/alecthomas/participle/lexer"
 	"github.com/alecthomas/participle/lexer/ebnf"
 )
@@ -96,40 +91,40 @@ func rewrite(term rdf.Term) string {
 // }
 
 // serialisedRule represents the serialised logic program
-type serialisedRule struct {
-	head string
-	body []string
-}
+// type serialisedRule struct {
+// 	head string
+// 	body []string
+// }
 
-// rewrite updates all occurrences of a substring in both the head and body of a rule.
-func (r serialisedRule) rewrite(replace, with string) serialisedRule {
-	head := strings.ReplaceAll(r.head, replace, with)
-	body := make([]string, len(r.body))
-	copy(body, r.body)
+// // rewrite updates all occurrences of a substring in both the head and body of a rule.
+// func (r serialisedRule) rewrite(replace, with string) serialisedRule {
+// 	head := strings.ReplaceAll(r.head, replace, with)
+// 	body := make([]string, len(r.body))
+// 	copy(body, r.body)
 
-	for i := range r.body {
-		body[i] = strings.ReplaceAll(body[i], replace, with)
-	}
+// 	for i := range r.body {
+// 		body[i] = strings.ReplaceAll(body[i], replace, with)
+// 	}
 
-	return serialisedRule{head: head, body: body}
-}
+// 	return serialisedRule{head: head, body: body}
+// }
 
-type serialisedProgram struct {
-	rules []serialisedRule
-}
+// type serialisedProgram struct {
+// 	rules []serialisedRule
+// }
 
-func (p serialisedProgram) Merge(other serialisedProgram) (out serialisedProgram) {
-	out.rules = make([]serialisedRule, len(p.rules))
-	copy(out.rules, p.rules)
+// func (p serialisedProgram) Merge(other serialisedProgram) (out serialisedProgram) {
+// 	out.rules = make([]serialisedRule, len(p.rules))
+// 	copy(out.rules, p.rules)
 
-	out.rules = append(out.rules, other.rules...)
-	return out
-}
+// 	out.rules = append(out.rules, other.rules...)
+// 	return out
+// }
 
-// IsEmpty returns true if the logic program contains no rules.
-func (p serialisedProgram) IsEmpty() bool {
-	return len(p.rules) == 0
-}
+// // IsEmpty returns true if the logic program contains no rules.
+// func (p serialisedProgram) IsEmpty() bool {
+// 	return len(p.rules) == 0
+// }
 
 const (
 	MaxUint = ^uint(0)
@@ -300,173 +295,173 @@ var graphLexer = lexer.Must(ebnf.New(`
 
 // runClingo invokes clingo and returns the parsed output.
 // When debug is true the raw Clingo output is printed, passed through DecodedString.
-func (p serialisedProgram) runClingo(debug bool) (LPOutput, solveStatus) {
-	if p.IsEmpty() {
-		return LPOutput{}, satisfiable
-	}
+// func (p serialisedProgram) runClingo(debug bool) (LPOutput, solveStatus) {
+// 	if p.IsEmpty() {
+// 		return LPOutput{}, satisfiable
+// 	}
 
-	args := []string{"--verbose=1", "--quiet=1,2,2", "--warn=none"} // do not use enum mode brave, since we need a single model to satisfy all targets
+// 	args := []string{"--verbose=1", "--quiet=1,2,2", "--warn=none"} // do not use enum mode brave, since we need a single model to satisfy all targets
 
-	shapes := make(map[string]bool)
-	// determine the list of shape atoms to pass to clingo as show lines
+// 	shapes := make(map[string]bool)
+// 	// determine the list of shape atoms to pass to clingo as show lines
 
-	for _, r := range p.rules {
-		name, _, _ := strings.Cut(r.head, "(")
-		name = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(name), "{"))
-		if strings.HasPrefix(name, "shape") && !strings.HasSuffix(name, "intern") {
-			shapes[name] = true
-		}
-	}
+// 	for _, r := range p.rules {
+// 		name, _, _ := strings.Cut(r.head, "(")
+// 		name = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(name), "{"))
+// 		if strings.HasPrefix(name, "shape") && !strings.HasSuffix(name, "intern") {
+// 			shapes[name] = true
+// 		}
+// 	}
 
-	cmd := exec.Command(clingoCmd[0], append(clingoCmd[1:], args...)...)
-	var outputLP strings.Builder
-	outputLP.WriteString(p.String())
+// 	cmd := exec.Command(clingoCmd[0], append(clingoCmd[1:], args...)...)
+// 	var outputLP strings.Builder
+// 	outputLP.WriteString(p.String())
 
-	// write this in case the following loop is empty, to ensure syntactic correctness
-	fmt.Fprintf(&outputLP, "#show. \n")
+// 	// write this in case the following loop is empty, to ensure syntactic correctness
+// 	fmt.Fprintf(&outputLP, "#show. \n")
 
-	for s := range shapes {
-		fmt.Fprint(&outputLP, "#show ", s, "/1 .\n")
-	}
-	cmd.Stdin = strings.NewReader(outputLP.String())
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
+// 	for s := range shapes {
+// 		fmt.Fprint(&outputLP, "#show ", s, "/1 .\n")
+// 	}
+// 	cmd.Stdin = strings.NewReader(outputLP.String())
+// 	var stderr bytes.Buffer
+// 	cmd.Stderr = &stderr
 
-	out, err := cmd.Output()
-	outString := string(out)
+// 	out, err := cmd.Output()
+// 	outString := string(out)
 
-	var exitErr *exec.ExitError
-	if err != nil && !errors.As(err, &exitErr) {
-		check(err) // clingo could not be started
-	}
+// 	var exitErr *exec.ExitError
+// 	if err != nil && !errors.As(err, &exitErr) {
+// 		check(err) // clingo could not be started
+// 	}
 
-	if debug {
-		fmt.Println("----\n\n", DecodedString(outString), "\n\n-------")
-	}
+// 	if debug {
+// 		fmt.Println("----\n\n", DecodedString(outString), "\n\n-------")
+// 	}
 
-	parser := participle.MustBuild(&ClingoOutput{}, participle.UseLookahead(1), participle.Lexer(graphLexer),
-		participle.Elide("Comment", "Whitespace"))
+// 	parser := participle.MustBuild(&ClingoOutput{}, participle.UseLookahead(1), participle.Lexer(graphLexer),
+// 		participle.Elide("Comment", "Whitespace"))
 
-	// set max size for matchings in participle
-	participle.MaxIterations = MaxInt
+// 	// set max size for matchings in participle
+// 	participle.MaxIterations = MaxInt
 
-	var parsedClingoOutput ClingoOutput
-	err = parser.ParseString(outString, &parsedClingoOutput)
-	if err != nil {
-		fmt.Println("----\n\n", outputLP.String(), "\n\n-------")
-		log.Panicln("input for parser: ", outString, "\n \n", err)
-	}
+// 	var parsedClingoOutput ClingoOutput
+// 	err = parser.ParseString(outString, &parsedClingoOutput)
+// 	if err != nil {
+// 		fmt.Println("----\n\n", outputLP.String(), "\n\n-------")
+// 		log.Panicln("input for parser: ", outString, "\n \n", err)
+// 	}
 
-	var solveStatus solveStatus
+// 	var solveStatus solveStatus
 
-	if strings.Contains(parsedClingoOutput.Status, "UNSATISFIABLE") {
-		solveStatus = unsatisfiable
-	} else if strings.Contains(parsedClingoOutput.Status, "UNKNOWN") {
-		if !parsedClingoOutput.TimeLimit { // a syntax error or similar, not an interrupted search
-			fmt.Fprintln(os.Stderr, "Clingo failed:\n", stderr.String())
-			os.Exit(1)
-		}
-		solveStatus = unknown
-	} else if strings.Contains(parsedClingoOutput.Status, "SATISFIABLE") {
-		solveStatus = satisfiable
-	} else { // unrecognised SATUS
-		log.Panicln("Got unrecognised STATUS from clingo: ", parsedClingoOutput.Status)
-	}
+// 	if strings.Contains(parsedClingoOutput.Status, "UNSATISFIABLE") {
+// 		solveStatus = unsatisfiable
+// 	} else if strings.Contains(parsedClingoOutput.Status, "UNKNOWN") {
+// 		if !parsedClingoOutput.TimeLimit { // a syntax error or similar, not an interrupted search
+// 			fmt.Fprintln(os.Stderr, "Clingo failed:\n", stderr.String())
+// 			os.Exit(1)
+// 		}
+// 		solveStatus = unknown
+// 	} else if strings.Contains(parsedClingoOutput.Status, "SATISFIABLE") {
+// 		solveStatus = satisfiable
+// 	} else { // unrecognised SATUS
+// 		log.Panicln("Got unrecognised STATUS from clingo: ", parsedClingoOutput.Status)
+// 	}
 
-	return LPOutput{
-		Answers: parsedClingoOutput.Answers,
-	}, solveStatus
-}
+// 	return LPOutput{
+// 		Answers: parsedClingoOutput.Answers,
+// 	}, solveStatus
+// }
 
 // runDLV invokes DLV under well-founded semantics and returns the parsed output.
 // When debug is true the raw DLV output is printed, passed through DecodedString.
-func (p serialisedProgram) runDLV(debug bool, nofacts bool) LPOutput {
-	if p.IsEmpty() {
-		return LPOutput{}
-	}
+// func (p serialisedProgram) runDLV(debug bool, nofacts bool) LPOutput {
+// 	if p.IsEmpty() {
+// 		return LPOutput{}
+// 	}
 
-	args := []string{"--wellfounded"}
-	if nofacts {
-		args = []string{"--wellfounded", "--no-facts"}
-	}
+// 	args := []string{"--wellfounded"}
+// 	if nofacts {
+// 		args = []string{"--wellfounded", "--no-facts"}
+// 	}
 
-	cmd := exec.Command(dlv, args...)
-	outLP := p.String()
-	cmd.Stdin = strings.NewReader(outLP)
+// 	cmd := exec.Command(dlv, args...)
+// 	outLP := p.String()
+// 	cmd.Stdin = strings.NewReader(outLP)
 
-	out, err := cmd.CombinedOutput()
-	outString := string(out)
+// 	out, err := cmd.CombinedOutput()
+// 	outString := string(out)
 
-	if strings.Contains(outString, "INCOHERENT") {
-		fmt.Fprintln(os.Stderr, "DLV semantic error: the logic program is incoherent (no model exists).")
-		fmt.Fprintln(os.Stderr, "DLV output:\n", outString)
-		os.Exit(1)
-	}
-	if strings.Contains(outString, "Safety Error") {
-		fmt.Fprintln(os.Stderr, "DLV semantic error: safety violation detected (a variable appears only under negation without a positive occurrence).")
-		fmt.Fprintln(os.Stderr, "DLV output:\n", outString)
-		os.Exit(1)
-	}
+// 	if strings.Contains(outString, "INCOHERENT") {
+// 		fmt.Fprintln(os.Stderr, "DLV semantic error: the logic program is incoherent (no model exists).")
+// 		fmt.Fprintln(os.Stderr, "DLV output:\n", outString)
+// 		os.Exit(1)
+// 	}
+// 	if strings.Contains(outString, "Safety Error") {
+// 		fmt.Fprintln(os.Stderr, "DLV semantic error: safety violation detected (a variable appears only under negation without a positive occurrence).")
+// 		fmt.Fprintln(os.Stderr, "DLV output:\n", outString)
+// 		os.Exit(1)
+// 	}
 
-	check(err)
+// 	check(err)
 
-	if debug {
-		fmt.Println("----\n\n", DecodedString(outString), "\n\n-------")
-	}
+// 	if debug {
+// 		fmt.Println("----\n\n", DecodedString(outString), "\n\n-------")
+// 	}
 
-	parser := participle.MustBuild(&LPOutput{}, participle.UseLookahead(1), participle.Lexer(graphLexer),
-		participle.Elide("Comment", "Whitespace"))
+// 	parser := participle.MustBuild(&LPOutput{}, participle.UseLookahead(1), participle.Lexer(graphLexer),
+// 		participle.Elide("Comment", "Whitespace"))
 
-	// set max size for matchings in participle
-	participle.MaxIterations = MaxInt
+// 	// set max size for matchings in participle
+// 	participle.MaxIterations = MaxInt
 
-	var parsedDLVOutput LPOutput
-	err = parser.ParseString(outString, &parsedDLVOutput)
-	if err != nil {
-		fmt.Println("----\n\n", outLP, "\n\n-------")
-		log.Panicln("input for parser: ", outString, "\n \n", err)
-	}
+// 	var parsedDLVOutput LPOutput
+// 	err = parser.ParseString(outString, &parsedDLVOutput)
+// 	if err != nil {
+// 		fmt.Println("----\n\n", outLP, "\n\n-------")
+// 		log.Panicln("input for parser: ", outString, "\n \n", err)
+// 	}
 
-	return parsedDLVOutput
-}
+// 	return parsedDLVOutput
+// }
 
 // Answer sends the logic program to DLV configured for well-founded semantics or clingo and returns the computed interpretation.
 // Returns (true tables, undefined tables), each grouped by predicate arity.
-func (p serialisedProgram) Answer(debug bool, nofacts bool, semantics Semantics) ([]Table[rdf.Term], []Table[rdf.Term], solveStatus) {
+// func (p serialisedProgram) Answer(debug bool, nofacts bool, semantics Semantics) ([]Table[rdf.Term], []Table[rdf.Term], solveStatus) {
 
-	var out LPOutput
-	var solveStatus solveStatus
-	switch semantics.(type) {
-	case WellFounded:
-		out = p.runDLV(debug, nofacts)
-		solveStatus = satisfiable
-	case StableBrave, StableCautious, SupportedBrave, SupportedCautious:
-		out, solveStatus = p.runClingo(debug)
-	default:
-		log.Panicln("Unknown semantics or not yet implemented: ", semantics)
-	}
+// 	var out LPOutput
+// 	var solveStatus solveStatus
+// 	switch semantics.(type) {
+// 	case WellFounded:
+// 		out = p.runDLV(debug, nofacts)
+// 		solveStatus = satisfiable
+// 	case StableBrave, StableCautious, SupportedBrave, SupportedCautious:
+// 		out, solveStatus = p.runClingo(debug)
+// 	default:
+// 		log.Panicln("Unknown semantics or not yet implemented: ", semantics)
+// 	}
 
-	if p.IsEmpty() {
-		return []Table[rdf.Term]{}, []Table[rdf.Term]{}, solveStatus
-	}
-	return out.ToTables(), out.UndefinedToTables(), solveStatus
-}
+// 	if p.IsEmpty() {
+// 		return []Table[rdf.Term]{}, []Table[rdf.Term]{}, solveStatus
+// 	}
+// 	return out.ToTables(), out.UndefinedToTables(), solveStatus
+// }
 
 // String returns a string representation of the logic program with all rules.
-func (p serialisedProgram) String() string {
-	var sb strings.Builder
+// func (p serialisedProgram) String() string {
+// 	var sb strings.Builder
 
-	for _, r := range p.rules {
-		if len(r.body) > 0 { // rule
-			body := slices.Compact(slices.Sorted(slices.Values(r.body))) // a sorted copy, without duplicates
-			fmt.Fprint(&sb, r.head, " :- ", strings.Join(body, ", "), ".\n")
-		} else { // fact
-			fmt.Fprint(&sb, r.head, ". \n")
-		}
-	}
+// 	for _, r := range p.rules {
+// 		if len(r.body) > 0 { // rule
+// 			body := slices.Compact(slices.Sorted(slices.Values(r.body))) // a sorted copy, without duplicates
+// 			fmt.Fprint(&sb, r.head, " :- ", strings.Join(body, ", "), ".\n")
+// 		} else { // fact
+// 			fmt.Fprint(&sb, r.head, ". \n")
+// 		}
+// 	}
 
-	return sb.String()
-}
+// 	return sb.String()
+// }
 
 // DecodedString returns a human-readable string representation of the logic program
 // where each encoded term (e.g. iri0, literal3) is replaced by its original RDF value.
@@ -986,55 +981,55 @@ func (s *ShaclDocument) GetTargetConstraintsLPCautious(ep endpoint) (out Program
 // completion returns a program whose stable models are the supported models of p: every atom h of a shape
 // predicate is chosen freely, and is true iff one of its rule bodies holds (Clark completion). Rules for other
 // predicates are kept as they are.
-func (p serialisedProgram) completion(shapePreds map[string]bool) (out serialisedProgram) {
+// func (p serialisedProgram) completion(shapePreds map[string]bool) (out serialisedProgram) {
 
-	bodyMap := make(map[string][][]string)
+// 	bodyMap := make(map[string][][]string)
 
-	var order []string // keys in order of first appearance, so the output is deterministic
+// 	var order []string // keys in order of first appearance, so the output is deterministic
 
-	for _, rule := range p.rules {
+// 	for _, rule := range p.rules {
 
-		key := strings.Join(strings.Fields(rule.head), "")
-		headAtom, _, found := strings.Cut(key, "(")
+// 		key := strings.Join(strings.Fields(rule.head), "")
+// 		headAtom, _, found := strings.Cut(key, "(")
 
-		if !found || !shapePreds[headAtom] { // unaffected rule, so we keep it as-is
-			out.rules = append(out.rules, rule)
-			continue
-		}
+// 		if !found || !shapePreds[headAtom] { // unaffected rule, so we keep it as-is
+// 			out.rules = append(out.rules, rule)
+// 			continue
+// 		}
 
-		if _, seen := bodyMap[key]; !seen {
-			order = append(order, key)
-		}
+// 		if _, seen := bodyMap[key]; !seen {
+// 			order = append(order, key)
+// 		}
 
-		bodyMap[key] = append(bodyMap[key], rule.body)
+// 		bodyMap[key] = append(bodyMap[key], rule.body)
 
-	}
+// 	}
 
-	for _, shape := range order {
-		bodies := bodyMap[shape]
+// 	for _, shape := range order {
+// 		bodies := bodyMap[shape]
 
-		// each of the original bodies of shape now derive its support atom
-		for _, body := range bodies {
-			out.rules = append(out.rules, serialisedRule{
-				head: "sup_" + shape,
-				body: body,
-			})
-		}
+// 		// each of the original bodies of shape now derive its support atom
+// 		for _, body := range bodies {
+// 			out.rules = append(out.rules, serialisedRule{
+// 				head: "sup_" + shape,
+// 				body: body,
+// 			})
+// 		}
 
-		// choice atom
-		out.rules = append(out.rules, serialisedRule{
-			head: "{ " + shape + " }",
-		})
+// 		// choice atom
+// 		out.rules = append(out.rules, serialisedRule{
+// 			head: "{ " + shape + " }",
+// 		})
 
-		// constraints that force shape atoms and their support to be equivalent
-		out.rules = append(out.rules, serialisedRule{
-			body: []string{shape, " not sup_" + shape},
-		})
+// 		// constraints that force shape atoms and their support to be equivalent
+// 		out.rules = append(out.rules, serialisedRule{
+// 			body: []string{shape, " not sup_" + shape},
+// 		})
 
-		out.rules = append(out.rules, serialisedRule{
-			body: []string{"sup_" + shape, "not " + shape},
-		})
-	}
+// 		out.rules = append(out.rules, serialisedRule{
+// 			body: []string{"sup_" + shape, "not " + shape},
+// 		})
+// 	}
 
-	return out
-}
+// 	return out
+// }

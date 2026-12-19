@@ -11,22 +11,23 @@ import (
 	"runtime"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
+	"unicode"
 
 	rdf "github.com/cem-okulmus/rdf2go-1"
 )
 
-// testSymbol is a bare symbol, printed as its name: a predicate, or a focus node that the tests name directly
-// instead of encoding an RDF term.
-func testSymbol(name string) RuleTerm { return RuleTerm{Kind: TermSymbol, Name: name} }
-
-// ruleAsLiterals gives a rule as its head (empty for a constraint) followed by its body literals, which is how
-// solveWithClingoArgs takes rules.
+// ruleAsLiterals gives a rule as its head (empty for a constraint, "{ h }" for a choice) followed by its body
+// literals, unsorted and as they are stored.
 func ruleAsLiterals(r Rule) []string {
 	out := []string{""}
 	if r.Head != nil {
 		out[0] = r.Head.StringGeneral(false)
+		if r.Choice {
+			out[0] = "{ " + out[0] + " }"
+		}
 	}
 	for _, a := range r.Body.Atoms {
 		out = append(out, a.StringGeneral(false))
@@ -38,6 +39,64 @@ func ruleAsLiterals(r Rule) []string {
 		out = append(out, c.StringGeneral(false))
 	}
 	return out
+}
+
+// testTerm reads a term of testAtom: a number is an integer, an upper-case name a variable with an optional
+// +N offset (Z+1), and anything else a bare symbol, so that tests can write constants such as c or iri0.
+func testTerm(t *testing.T, s string) RuleTerm {
+	t.Helper()
+	if n, err := strconv.Atoi(s); err == nil {
+		return intTerm(n)
+	}
+	if s == "" {
+		t.Fatalf("empty term")
+	}
+	if !unicode.IsUpper(rune(s[0])) {
+		return symTerm(s)
+	}
+	name, offset, found := strings.Cut(s, "+")
+	term := varTerm(name)
+	if found {
+		n, err := strconv.Atoi(offset)
+		if err != nil {
+			t.Fatalf("bad offset in term %q", s)
+		}
+		term.Offset = n
+	}
+	return term
+}
+
+// testAtom reads a general atom such as shape1(c), atLeast1(Y,Z+1) or a, ignoring whitespace.
+func testAtom(t *testing.T, s string) RuleAtom {
+	t.Helper()
+	s = strings.Join(strings.Fields(s), "")
+	name, args, found := strings.Cut(s, "(")
+	if !found {
+		return symAtom(name)
+	}
+	var terms []RuleTerm
+	for _, a := range strings.Split(strings.TrimSuffix(args, ")"), ",") {
+		terms = append(terms, testTerm(t, a))
+	}
+	return symAtom(name, terms...)
+}
+
+// testRule builds head :- body from text: an empty head makes a constraint, and a body literal "not a" is
+// negated. It reads only what the tests below write; raw ASP beyond that goes to the solver as text.
+func testRule(t *testing.T, head string, body ...string) Rule {
+	t.Helper()
+	var r Rule
+	if head != "" {
+		r.Head = atomPtr(testAtom(t, head))
+	}
+	for _, l := range body {
+		if rest, negated := strings.CutPrefix(strings.TrimSpace(l), "not "); negated {
+			r.Body.AddNeg(testAtom(t, rest))
+		} else {
+			r.Body.AddPos(testAtom(t, l))
+		}
+	}
+	return r
 }
 
 func TestExpandRulesOrKeepsExistingRules(t *testing.T) {
@@ -70,8 +129,8 @@ func TestExpandRulesOrKeepsExistingRules(t *testing.T) {
 				},
 			},
 		},
-		testSymbol("head"),
-		testSymbol("focus"),
+		symTerm("head"),
+		symTerm("focus"),
 	)
 
 	var headRule *Rule
@@ -389,7 +448,7 @@ func checkExpansions(t *testing.T, exps []expansion, inner []innerShape, shapes 
 			for v := 0; v < n; v++ {
 				full[in.id][v] = conforms([]depSpec{in.dep}, []int{0}, 1, valueWorld(w, v))
 				rules := expandRules([]rdf.Term{values[v]}, []int{0}, []dependency{in.dep.dependency()},
-					testSymbol(fmt.Sprint("shape", in.id)), constTerm(values[v]))
+					symTerm(fmt.Sprint("shape", in.id)), constTerm(values[v]))
 				worldRules[wi] = append(worldRules[wi], rules...)
 			}
 		}
@@ -399,7 +458,7 @@ func checkExpansions(t *testing.T, exps []expansion, inner []innerShape, shapes 
 			for _, d := range e.deps {
 				deps = append(deps, d.dependency())
 			}
-			rules := expandRules(values, e.cols, deps, testSymbol(e.header), testSymbol(element))
+			rules := expandRules(values, e.cols, deps, symTerm(e.header), symTerm(element))
 			worldRules[wi] = append(worldRules[wi], rules...)
 			checks[wi] = append(checks[wi], check{
 				atom:     fmt.Sprintf("%s(%s)", e.header, element),
@@ -1160,12 +1219,12 @@ func TestDatatype(t *testing.T) {
 // negated literal if the program also has a rule over an undefined predicate. String() must drop the
 // duplicate, without changing the program, so that serialising it again gives the same output.
 func TestSerialiseDropsDuplicateLiterals(t *testing.T) {
-	p := serialisedProgram{rules: []serialisedRule{
-		{head: "a(x)", body: []string{"not b(x)", "c(x)", "not b(x)"}},
-		{head: "c(Y)", body: []string{"d(X,Y)"}}, // d is undefined
-		{head: "e(x)"},
+	p := Program{Rules: []Rule{
+		testRule(t, "a(x)", "not b(x)", "c(x)", "not b(x)"),
+		testRule(t, "c(Y)", "d(X,Y)"), // d is undefined
+		testRule(t, "e(x)"),
 	}}
-	bodyBefore := strings.Join(p.rules[0].body, "|")
+	bodyBefore := strings.Join(ruleAsLiterals(p.Rules[0]), "|")
 
 	first := p.String()
 	if strings.Count(first, "not b(x)") != 1 {
@@ -1174,7 +1233,7 @@ func TestSerialiseDropsDuplicateLiterals(t *testing.T) {
 	if second := p.String(); second != first {
 		t.Errorf("serialising twice gives different programs:\n%s\nand\n%s", first, second)
 	}
-	if got := strings.Join(p.rules[0].body, "|"); got != bodyBefore {
+	if got := strings.Join(ruleAsLiterals(p.Rules[0]), "|"); got != bodyBefore {
 		t.Errorf("String() changed the rule body from %q to %q", bodyBefore, got)
 	}
 
@@ -1223,10 +1282,12 @@ const (
 	clingoResultTag = "CLINGO-RESULT "
 )
 
-// clingoCase is the input handed to the helper process.
+// clingoCase is the input handed to the helper process: a program as solver text, which need not be expressible
+// as a Program (choice rules with bounds, intervals, comparisons), and the predicates to #show.
 type clingoCase struct {
-	Rules     [][]string // each rule as head followed by its body atoms
-	ExtraArgs []string   // appended to every clingo call, through a wrapper script (Unix only)
+	Program   string
+	Show      map[string]bool
+	ExtraArgs []string // appended to every clingo call, through a wrapper script (Unix only)
 }
 
 // clingoOutcome is what the helper process did with a clingoCase.
@@ -1322,12 +1383,7 @@ func TestClingoHelperProcess(t *testing.T) {
 		}
 		clingoCmd = cmd
 	}
-	var program serialisedProgram
-	for _, r := range c.Rules {
-		program.rules = append(program.rules, serialisedRule{head: r[0], body: r[1:]})
-	}
-
-	out, status := program.runClingo(false)
+	out, status := runClingoText(c.Program, c.Show, false)
 
 	atoms := []string{}
 	for _, a := range out.Answers {
@@ -1339,7 +1395,35 @@ func TestClingoHelperProcess(t *testing.T) {
 	os.Exit(0)
 }
 
-// solveWithClingo runs runClingo on the given rules in a separate process and reports the outcome.
+// rawASP writes rules given as head followed by body literals as solver text. The literals are raw ASP, so this
+// covers what a Program cannot hold, such as "{ at(P,H) : hole(H) } = 1" or "P1<P2".
+func rawASP(rules [][]string) string {
+	var b strings.Builder
+	for _, r := range rules {
+		if len(r) > 1 {
+			fmt.Fprint(&b, r[0], " :- ", strings.Join(r[1:], ", "), ".\n")
+		} else {
+			fmt.Fprint(&b, r[0], ".\n")
+		}
+	}
+	return b.String()
+}
+
+// rawShow picks the shape predicates among the heads of raw rules, as the #show lines that runClingo would
+// write for them: a head (or choice head) whose predicate starts with shape and is no intern predicate.
+func rawShow(rules [][]string) map[string]bool {
+	show := make(map[string]bool)
+	for _, r := range rules {
+		name, _, _ := strings.Cut(r[0], "(")
+		name = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(name), "{"))
+		if strings.HasPrefix(name, "shape") && !strings.HasSuffix(name, "intern") {
+			show[name] = true
+		}
+	}
+	return show
+}
+
+// solveWithClingo runs runClingoText on the given raw rules in a separate process and reports the outcome.
 func solveWithClingo(t *testing.T, rules ...[]string) clingoOutcome {
 	t.Helper()
 	return solveWithClingoArgs(t, nil, rules...)
@@ -1348,12 +1432,25 @@ func solveWithClingo(t *testing.T, rules ...[]string) clingoOutcome {
 // solveWithClingoArgs is solveWithClingo with extra clingo arguments, e.g. --time-limit=1.
 func solveWithClingoArgs(t *testing.T, extra []string, rules ...[]string) clingoOutcome {
 	t.Helper()
+	return solveClingoCase(t, clingoCase{Program: rawASP(rules), Show: rawShow(rules), ExtraArgs: extra})
+}
+
+// solveProgramWithClingo solves p as runClingo does: its text from String() and its #show lines from
+// shownPredicates().
+func solveProgramWithClingo(t *testing.T, p Program) clingoOutcome {
+	t.Helper()
+	return solveClingoCase(t, clingoCase{Program: p.String(), Show: p.shownPredicates()})
+}
+
+// solveClingoCase runs the helper process on c.
+func solveClingoCase(t *testing.T, c clingoCase) clingoOutcome {
+	t.Helper()
 	requireClingo(t)
-	if len(extra) > 0 && runtime.GOOS == "windows" {
+	if len(c.ExtraArgs) > 0 && runtime.GOOS == "windows" {
 		t.Skip("extra clingo arguments need a shell wrapper script")
 	}
 
-	encoded, err := json.Marshal(clingoCase{Rules: rules, ExtraArgs: extra})
+	encoded, err := json.Marshal(c)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1445,11 +1542,12 @@ func TestClingoUndefinedBodyAtom(t *testing.T) {
 	}
 }
 
-// The empty program has exactly one stable model, the empty one; runClingo answers without clingo.
+// The empty program has exactly one stable model, the empty one; runClingo answers without clingo, so the test
+// needs no clingo either.
 func TestClingoEmptyProgram(t *testing.T) {
-	out := solveWithClingo(t)
-	if !out.returned || out.status != satisfiable || len(out.atoms) != 0 {
-		t.Errorf("expected the empty model, got: %v", out)
+	out, status := Program{}.runClingo(false)
+	if status != satisfiable || len(out.Answers) != 0 {
+		t.Errorf("expected the empty model, got status %s with %d atoms", statusName(status), len(out.Answers))
 	}
 }
 
@@ -1513,11 +1611,15 @@ func cautiousCall1(t *testing.T, extra []string, shapes []cautiousShape, rules .
 		}
 		all = append(all, rule)
 	}
-	for _, r := range constraints.Rules {
-		all = append(all, ruleAsLiterals(r))
-	}
 
-	return solveWithClingoArgs(t, extra, all...), constraints
+	// the shapes' rules are raw text; the constraints are shown as runClingo would show them
+	show := rawShow(all)
+	for name := range constraints.shownPredicates() {
+		show[name] = true
+	}
+	c := clingoCase{Program: rawASP(all) + constraints.String(), Show: show, ExtraArgs: extra}
+
+	return solveClingoCase(t, c), constraints
 }
 
 // shownOnlyShapes reports an error if the model shows anything but shape atoms, e.g. the auxiliary
@@ -1658,7 +1760,7 @@ func TestClingoModelCountMatchesDLV(t *testing.T) {
 	// head(focus) holds iff exactly one value node conforms to shape1; shape1(v1) is a fact, and
 	// shape1(v0) is decided by an even loop with shape2(v0).
 	program := Program{Rules: expandRules(values, []int{0},
-		[]dependency{qual1(1, 1, 1).dependency()}, testSymbol("head"), testSymbol("focus"))}
+		[]dependency{qual1(1, 1, 1).dependency()}, symTerm("head"), symTerm("focus"))}
 	shape1v1 := symAtom("shape1", constTerm(values[1]))
 	shape1v0 := symAtom("shape1", constTerm(values[0]))
 	shape2v0 := symAtom("shape2", constTerm(values[0]))
