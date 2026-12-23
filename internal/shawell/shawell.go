@@ -309,10 +309,11 @@ var QueryStore *[]string
 // Parameters:
 //   - ep: SPARQL endpoint to query the data graph
 //   - parsedDoc: the parsed and initialized SHACL document containing shapes and constraints
+//   - ruleSet: the set of SHACL rules to apply during validation
 //   - config: configuration options for the validation process
 //
 // Returns a ValidationReport indicating whether the data conforms to the shape constraints.
-func answerShacl(ep *SparqlEndpoint, parsedDoc ShaclDocument, config config) *ValidationReport {
+func answerShacl(ep *SparqlEndpoint, parsedDoc ShaclDocument, ruleSet Program, config config) *ValidationReport {
 
 	debug := config.debug
 	omitVR := config.omitVR
@@ -1204,6 +1205,37 @@ func Main() {
 
 	parsedDoc := GetShaclDocument(g2, graphName, opts.Debug, semanticsParsed)
 
+	var ruleSet Program
+	if opts.RuleSet != "" {
+
+		if !opts.DataIncluded {
+			log.Panicln("Support for SHACL rule sets currently only available for file inputs.")
+		}
+
+		rulesetFile, err := os.ReadFile(string(opts.RuleSet))
+		check(err)
+
+		ruleSetTemp, mapPrefix, err := ParseRuleSet(string(rulesetFile))
+		check(err)
+		ruleSet = ruleSetTemp
+
+		// add the prefixes in the map to abbr
+
+		for key, value := range mapPrefix {
+			if oldValue, ok := prefixes[key]; ok {
+				if oldValue != value {
+					log.Panicln("Incompatible prefixes in rule set and SHACL document: ", key)
+				}
+			}
+			prefixes[key] = value
+		}
+
+	}
+
+	// check if atomShapes have correct arity
+	err = bindShapes(&ruleSet, parsedDoc)
+	check(err)
+
 	if opts.DemoOutputLP {
 		demoLP = true
 	}
@@ -1235,7 +1267,7 @@ func Main() {
 	}
 
 	// Main Routine
-	vr := answerShacl(endpoint, parsedDoc, config)
+	vr := answerShacl(endpoint, parsedDoc, ruleSet, config)
 
 	if vr == nil {
 		return // in demo mode

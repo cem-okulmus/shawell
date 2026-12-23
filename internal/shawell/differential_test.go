@@ -777,7 +777,7 @@ func shawellReport(g *rdf.Graph, ep *SparqlEndpoint, graphName string, forceLP b
 	defer func() { err = recover() }()
 	doc := GetShaclDocument(g, graphName, false, WellFounded{})
 	activeDoc = &doc
-	return answerShacl(ep, doc, config{silent: true, forceLP: forceLP, semantics: WellFounded{}}), nil
+	return answerShacl(ep, doc, Program{}, config{silent: true, forceLP: forceLP, semantics: WellFounded{}}), nil
 }
 
 // noPanic runs f and returns a recovered panic, if any.

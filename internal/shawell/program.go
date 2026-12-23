@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"os"
 	"os/exec"
 	"slices"
@@ -310,6 +311,59 @@ func (r Rule) StringGeneral(notation bool) (out string) {
 	}
 
 	return stratum + headString + bodyString + " ."
+}
+
+// SafetyCheck returns true iff all head variables, all negated atom varibles
+// and comparison variables, also occur positively in the body once
+func (r Rule) SafetyCheck() bool {
+
+	var variablesNeedGuards []string
+
+	var allPositiveVariables []string
+
+	if r.Head != nil {
+		for _, term := range r.Head.Args {
+			if term.Kind == TermVariable {
+				variablesNeedGuards = append(variablesNeedGuards, term.Name)
+			}
+		}
+	}
+
+	for _, atom := range r.Body.NegatedAtoms {
+		for _, term := range atom.Args {
+			if term.Kind == TermVariable {
+				variablesNeedGuards = append(variablesNeedGuards, term.Name)
+			}
+		}
+	}
+
+	for _, atom := range r.Body.Comparisons {
+		if atom.Left.Kind == TermVariable {
+			variablesNeedGuards = append(variablesNeedGuards, atom.Left.Name)
+		}
+		if atom.Right.Kind == TermVariable {
+			variablesNeedGuards = append(variablesNeedGuards, atom.Right.Name)
+		}
+	}
+
+	for _, atom := range r.Body.Atoms {
+		for _, term := range atom.Args {
+			if term.Kind == TermVariable {
+				allPositiveVariables = append(allPositiveVariables, term.Name)
+			}
+		}
+	}
+
+	// check that all variables that need a guard occur in the slice of positive variables
+
+	for _, name := range variablesNeedGuards {
+		if !slices.Contains(allPositiveVariables, name) {
+			return false
+		}
+	}
+
+	return true
+
 }
 
 func (r Rule) Rewrite(key string, value RuleTerm) Rule {
@@ -846,4 +900,46 @@ func (p Program) Answer(debug bool, nofacts bool, semantics Semantics) ([]Table[
 		return []Table[rdf.Term]{}, []Table[rdf.Term]{}, solveStatus
 	}
 	return out.ToTables(), out.UndefinedToTables(), solveStatus
+}
+
+// TODO: implement the rest of R3 recs for bindshapes, currently it only checks the shape atom arity
+
+// bindShapes performs a check on a given program and SHACL document:
+// - all shapes atoms must have arity 1
+func bindShapes(p *Program, doc ShaclDocument) error {
+
+	if p == nil {
+		return nil
+	}
+
+	shapesNames := slices.Collect(maps.Keys(doc.shapeNames))
+
+	test := func(atom RuleAtom) bool {
+		return slices.Contains(shapesNames, atom.Pred.Name)
+	}
+
+	for _, rule := range (*p).Rules {
+
+		// check if shape name in head
+		if rule.Head != nil && test(*rule.Head) && len(rule.Head.Args) != 1 {
+			return fmt.Errorf("Shape atom of incorrect arity: %s", rule.Head.StringGeneral(false))
+		}
+
+		// check for shape atoms in body
+
+		for _, bodyAtom := range rule.Body.Atoms {
+			if test(bodyAtom) && len(rule.Head.Args) != 1 {
+				return fmt.Errorf("Shape atom of incorrect arity: %s", bodyAtom.StringGeneral(false))
+			}
+		}
+
+		for _, bodyAtom := range rule.Body.NegatedAtoms {
+			if test(bodyAtom) && len(rule.Head.Args) != 1 {
+				return fmt.Errorf("Shape atom of incorrect arity: %s", bodyAtom.StringGeneral(false))
+			}
+		}
+
+	}
+
+	return nil
 }

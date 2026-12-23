@@ -358,7 +358,7 @@ func ComplianceWithEndpoint(t *testing.T, forceLP, earlOutput bool, ep *SparqlEn
 
 		// a panic fails this test only, instead of ending the test binary and every test after it
 		var actual *ValidationReport
-		panicked := noPanic(func() { actual = answerShacl(ep, parsedDoc, config) })
+		panicked := noPanic(func() { actual = answerShacl(ep, parsedDoc, Program{}, config) })
 
 		//ClearData
 

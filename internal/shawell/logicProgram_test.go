@@ -716,7 +716,7 @@ func validateDocument(t *testing.T, ep *SparqlEndpoint, name, turtle string, for
 
 	doc := GetShaclDocument(g, graphName, false, WellFounded{})
 	activeDoc = &doc
-	report := answerShacl(ep, doc, config{silent: true, forceLP: forceLP, semantics: WellFounded{}})
+	report := answerShacl(ep, doc, Program{}, config{silent: true, forceLP: forceLP, semantics: WellFounded{}})
 	return report.conforms
 }
 

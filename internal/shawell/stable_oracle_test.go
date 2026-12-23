@@ -658,7 +658,7 @@ func fzRunShawell(shapes *rdf.Graph, ep *SparqlEndpoint, graphName string, seman
 	defer func() { err = recover() }()
 	doc := GetShaclDocument(shapes, graphName, false, semantics)
 	activeDoc = &doc
-	return answerShacl(ep, doc, config{silent: true, forceLP: forceLP, semantics: semantics}), nil
+	return answerShacl(ep, doc, Program{}, config{silent: true, forceLP: forceLP, semantics: semantics}), nil
 }
 
 // fzStableLP returns the logic program that a 2-valued semantics solves for the document (completed for the

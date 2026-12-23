@@ -97,7 +97,7 @@ func validateSeparateGraphs(t *testing.T, ep *SparqlEndpoint, name, data, shapes
 
 	doc := GetShaclDocument(shapesGraph, graphName, false, cfg.semantics)
 	activeDoc = &doc
-	return answerShacl(ep, doc, cfg)
+	return answerShacl(ep, doc, Program{}, cfg)
 }
 
 func runBlankLabelCases(t *testing.T, ep *SparqlEndpoint) {
