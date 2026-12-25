@@ -39,7 +39,7 @@ func (t RuleTerm) Equal(o RuleTerm) bool {
 	if t.Value == nil || o.Value == nil {
 		return t.Value == o.Value
 	}
-	return t.Value.Equal(o.Value)
+	return t.Value == o.Value
 }
 
 func (r RuleTerm) StringGeneral(notation bool) (out string) {
@@ -902,44 +902,117 @@ func (p Program) Answer(debug bool, nofacts bool, semantics Semantics) ([]Table[
 	return out.ToTables(), out.UndefinedToTables(), solveStatus
 }
 
-// TODO: implement the rest of R3 recs for bindshapes, currently it only checks the shape atom arity
-
-// bindShapes performs a check on a given program and SHACL document:
-// - all shapes atoms must have arity 1
-func bindShapes(p *Program, doc ShaclDocument) error {
+// bindShapes performs a check on a given program and SHACL document, that all shapes atoms must have arity 1
+// bindShapes also transforms shapeAtoms in the head into atom triples and throws warnings in cases
+// - non-triple body atoms that never occur in the head of a rule
+func bindShapes(p *Program, doc ShaclDocument) (out error) {
 
 	if p == nil {
-		return nil
+		return fmt.Errorf("Empty program")
 	}
 
 	shapesNames := slices.Collect(maps.Keys(doc.shapeNames))
 
+	// for i := range shapesNames {
+	// 	shapesNames[i] = fmt.Sprint(shapesNames[i], "\\", 1)
+	// }
+
+	var derivableGeneralAtoms []string
+	var generalBodyAtoms []string
+
 	test := func(atom RuleAtom) bool {
-		return slices.Contains(shapesNames, atom.Pred.Name)
+		return atom.Kind == AtomGeneral &&
+			slices.Contains(shapesNames, atom.Pred.Value.RawValue())
 	}
 
-	for _, rule := range (*p).Rules {
+	// check for shape atom arities
+	{
 
-		// check if shape name in head
-		if rule.Head != nil && test(*rule.Head) && len(rule.Head.Args) != 1 {
-			return fmt.Errorf("Shape atom of incorrect arity: %s", rule.Head.StringGeneral(false))
-		}
+	outer:
+		for _, rule := range (*p).Rules {
 
-		// check for shape atoms in body
+			// check if shape name in head
+			if rule.Head != nil {
 
-		for _, bodyAtom := range rule.Body.Atoms {
-			if test(bodyAtom) && len(rule.Head.Args) != 1 {
-				return fmt.Errorf("Shape atom of incorrect arity: %s", bodyAtom.StringGeneral(false))
+				if test(*rule.Head) && len(rule.Head.Args) != 1 {
+					out = fmt.Errorf("Shape atom of incorrect arity: %s", rule.Head.StringGeneral(true))
+					break outer
+				}
+				if !test(*rule.Head) && rule.Head.Kind == AtomGeneral {
+					derivableGeneralAtoms = append(derivableGeneralAtoms, fmt.Sprint(rule.Head.Pred.StringGeneral(true), "\\", len(rule.Head.Args)))
+				}
+
 			}
-		}
 
-		for _, bodyAtom := range rule.Body.NegatedAtoms {
-			if test(bodyAtom) && len(rule.Head.Args) != 1 {
-				return fmt.Errorf("Shape atom of incorrect arity: %s", bodyAtom.StringGeneral(false))
+			// check for shape atoms in body
+
+			for i := range rule.Body.Atoms {
+				if test(rule.Body.Atoms[i]) {
+
+					if len(rule.Body.Atoms[i].Args) != 1 {
+						out = fmt.Errorf("Shape atom of incorrect arity: %s", rule.Body.Atoms[i].StringGeneral(true))
+						break outer
+					}
+
+					shape := doc.shapeNames[rule.Body.Atoms[i].Pred.Value.RawValue()]
+
+					rule.Body.Atoms[i].Kind = AtomShape // mark the body atom as a shape atom
+					rule.Body.Atoms[i].Pred = RuleTerm{Kind: TermSymbol, Name: shape.GetLogName(), Value: rule.Body.Atoms[i].Pred.Value}
+
+				} else if rule.Body.Atoms[i].Kind == AtomGeneral {
+					generalBodyAtoms = append(generalBodyAtoms, fmt.Sprint(rule.Body.Atoms[i].Pred.StringGeneral(true), "\\", len(rule.Body.Atoms[i].Args)))
+				}
+
 			}
-		}
 
+			for i := range rule.Body.NegatedAtoms {
+				if test(rule.Body.NegatedAtoms[i]) {
+
+					if len(rule.Body.NegatedAtoms[i].Args) != 1 {
+						out = fmt.Errorf("Shape atom of incorrect arity: %s", rule.Body.NegatedAtoms[i].StringGeneral(true))
+						break outer
+					}
+
+					shape := doc.shapeNames[rule.Body.NegatedAtoms[i].Pred.Value.RawValue()]
+
+					rule.Body.NegatedAtoms[i].Kind = AtomShape // mark the body atom as a shape atom
+					rule.Body.NegatedAtoms[i].Pred = RuleTerm{Kind: TermSymbol, Name: shape.GetLogName(), Value: rule.Body.NegatedAtoms[i].Pred.Value}
+
+				} else if rule.Body.NegatedAtoms[i].Kind == AtomGeneral {
+					generalBodyAtoms = append(generalBodyAtoms, fmt.Sprint(rule.Body.NegatedAtoms[i].Pred.StringGeneral(true), "\\", len(rule.Body.NegatedAtoms[i].Args)))
+				}
+			}
+
+		}
 	}
 
-	return nil
+	if out == nil {
+
+		// transform shape atoms in head to triple atoms
+		for i := range p.Rules {
+			if p.Rules[i].Head != nil && test(*p.Rules[i].Head) && p.Rules[i].Head.Kind == AtomGeneral {
+				// form the atom triple
+				object := p.Rules[i].Head.Pred
+				predicate := constTerm(rdf.Resource{URI: _rdf + "type"})
+				subject := p.Rules[i].Head.Args[0]
+
+				p.Rules[i].Head = &RuleAtom{
+					Kind: AtomTriple,
+					Pred: predicate,
+					Args: []RuleTerm{subject, object},
+				}
+			}
+
+		}
+
+		// warning of general atoms that cannot be derived
+
+		for _, bodyAtom := range slices.Compact(slices.Sorted(slices.Values(generalBodyAtoms))) {
+			if !slices.Contains(derivableGeneralAtoms, bodyAtom) {
+				fmt.Fprintln(os.Stderr, "Warning: The body atom ", bodyAtom, " never occurs in the head of a rule, and cannot be derived. Missing rule/typo?")
+			}
+		}
+	}
+
+	return out
 }

@@ -1222,12 +1222,9 @@ func Main() {
 		// add the prefixes in the map to abbr
 
 		for key, value := range mapPrefix {
-			if oldValue, ok := prefixes[key]; ok {
-				if oldValue != value {
-					log.Panicln("Incompatible prefixes in rule set and SHACL document: ", key)
-				}
+			if _, ok := prefixes[key]; !ok { // only for display: the parser has resolved the rule set's names already
+				prefixes[key] = value
 			}
-			prefixes[key] = value
 		}
 
 	}

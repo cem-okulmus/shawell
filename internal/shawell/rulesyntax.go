@@ -46,17 +46,9 @@ import (
 
 	"github.com/alecthomas/participle"
 	"github.com/alecthomas/participle/lexer"
-	rdf "github.com/cem-okulmus/rdf2go-1"
 )
 
-var rlLexer = lexer.Must(lexer.Regexp(`(?P<Comment>(?:#|//|%).*?(?:\n|$))|(?P<Whitespace>\s+)|(?P<Prefix>(?i:PREFIX)\b)|(?P<Not>(?i:NOT)\b)|(?P<Arrow>:-)|(?P<IRIRef><[^>\n]*>)|(?P<PName>(?:[A-Za-z_][A-Za-z0-9_-]*:[A-Za-z0-9_.-]*|:[A-Za-z0-9_.-]+))|(?P<Var>\?[A-Za-z_][A-Za-z0-9_]*)|(?P<String>"(?:[^"\\]|\\.)*"(?:\^\^(?:<[^>\n]*>|(?:[A-Za-z_][A-Za-z0-9_-]*:[A-Za-z0-9_.-]*|:[A-Za-z0-9_.-]+)|[A-Za-z_][A-Za-z0-9_-]*)|@[A-Za-z-]+)?)|(?P<Number>[+-]?(?:\d+(?:\.\d*)?|\.\d+))|(?P<Bool>(?i:true|false)\b)|(?P<Ident>[A-Za-z_][A-Za-z0-9_-]*)|(?P<StratumDecl>\[\d+\])|(?P<CompOp>!=|=)|(?P<Punct>[().,{}])`))
-
-var rlRuleParser = participle.MustBuild(
-	&rlRuleAST{},
-	participle.Lexer(rlLexer),
-	participle.Elide("Whitespace", "Comment"),
-	participle.UseLookahead(4),
-)
+var rlLexer = lexer.Must(lexer.Regexp(`(?P<Comment>(?:#|//|%).*?(?:\n|$))|(?P<Whitespace>\s+)|(?P<Prefix>(?i:PREFIX)\b)|(?P<Not>(?i:NOT)\b)|(?P<Arrow>:-)|(?P<IRIRef><[^>\n]*>)|(?P<PName>(?:[A-Za-z_][A-Za-z0-9_-]*)?:(?:[A-Za-z0-9_.-]*[A-Za-z0-9_-])?)|(?P<Var>\?[A-Za-z_][A-Za-z0-9_]*)|(?P<String>"(?:[^"\\]|\\.)*"(?:\^\^(?:<[^>\n]*>|(?:[A-Za-z_][A-Za-z0-9_-]*)?:(?:[A-Za-z0-9_.-]*[A-Za-z0-9_-])?|[A-Za-z_][A-Za-z0-9_-]*)|@[A-Za-z-]+)?)|(?P<Number>[+-]?(?:\d+(?:\.\d+)?|\.\d+))|(?P<Bool>(?i:true|false)\b)|(?P<Ident>[A-Za-z_][A-Za-z0-9_-]*)|(?P<StratumDecl>\[\d+\])|(?P<CompOp>!=|=)|(?P<Punct>[().,{}])`))
 
 var rlRuleSetParser = participle.MustBuild(
 	&rlProgramAST{},
@@ -75,30 +67,84 @@ type rlTerm struct {
 	Ident  *string `parser:"| @Ident"`
 }
 
-func (t *rlTerm) toRuleTerm() RuleTerm {
+// resolveIRI turns <iri> or a prefixed name into an IRI. A bare identifier is an error (decision 8.3).
+func resolveIRI(s string, prefixes map[string]string) (string, error) {
+	if strings.HasPrefix(s, "<") {
+		return strings.TrimSuffix(strings.TrimPrefix(s, "<"), ">"), nil
+	}
+	label, local, found := strings.Cut(s, ":")
+	if !found {
+		return "", fmt.Errorf("bare identifier %q: write a prefixed name, an <IRI> or a \"string\"", s)
+	}
+	base, ok := prefixes[label+":"]
+	if !ok {
+		return "", fmt.Errorf("undeclared prefix %q in %s", label+":", s)
+	}
+	return base + local, nil
+}
+
+// iriTerm is the constant for <iri> or a prefixed name. Constants are built by termFromBinding, as the endpoint's
+// are, since renameMap only matches equal Go values (A6).
+func iriTerm(s string, prefixes map[string]string) (RuleTerm, error) {
+	iri, err := resolveIRI(s, prefixes)
+	if err != nil {
+		return RuleTerm{}, err
+	}
+	term, err := termFromBinding("uri", iri, "", "")
+	return constTerm(term), err
+}
+
+func literalTerm(value, lang, datatype string) (RuleTerm, error) {
+	term, err := termFromBinding("literal", value, lang, datatype)
+	return constTerm(term), err
+}
+
+// stringTerm reads a String token: "…", "…"@lang, "…"^^<iri> or "…"^^prefix:name.
+func stringTerm(token string, prefixes map[string]string) (RuleTerm, error) {
+	var value strings.Builder
+	rest := token[1:]
+	for !strings.HasPrefix(rest, `"`) {
+		c, _, tail, err := strconv.UnquoteChar(rest, '"')
+		if err != nil {
+			return RuleTerm{}, fmt.Errorf("bad escape in %s", token)
+		}
+		value.WriteRune(c)
+		rest = tail
+	}
+	rest = rest[1:]
+
+	if lang, ok := strings.CutPrefix(rest, "@"); ok {
+		return literalTerm(value.String(), lang, "")
+	}
+	if name, ok := strings.CutPrefix(rest, "^^"); ok {
+		datatype, err := resolveIRI(name, prefixes)
+		if err != nil {
+			return RuleTerm{}, err
+		}
+		return literalTerm(value.String(), "", datatype)
+	}
+	return literalTerm(value.String(), "", "")
+}
+
+func (t *rlTerm) toRuleTerm(prefixes map[string]string) (RuleTerm, error) {
 	switch {
 	case t.Var != nil:
-		return RuleTerm{Kind: TermVariable, Name: strings.TrimPrefix(*t.Var, "?")}
+		return varTerm("V_" + strings.TrimPrefix(*t.Var, "?")), nil
 	case t.IRIRef != nil:
-		val := rdf.NewResource(*t.IRIRef)
-		return RuleTerm{Kind: TermConstant, Value: val}
+		return iriTerm(*t.IRIRef, prefixes)
 	case t.PName != nil:
-		val := rdf.NewResource(*t.PName)
-		return RuleTerm{Kind: TermConstant, Value: val}
+		return iriTerm(*t.PName, prefixes)
 	case t.String != nil:
-		val := rdf.NewResource(*t.String)
-
-		return RuleTerm{Kind: TermConstant, Value: val}
+		return stringTerm(*t.String, prefixes)
 	case t.Number != nil:
-		val, err := strconv.Atoi(*t.Number)
-		check(err)
-		return RuleTerm{Kind: TermInteger, Int: val}
+		if strings.Contains(*t.Number, ".") {
+			return literalTerm(*t.Number, "", _xsd+"decimal")
+		}
+		return literalTerm(*t.Number, "", _xsd+"integer")
 	case t.Bool != nil:
-		val := rdf.NewResource(strings.ToLower(*t.Bool))
-		return RuleTerm{Kind: TermConstant, Value: val}
+		return literalTerm(strings.ToLower(*t.Bool), "", _xsd+"boolean")
 	default:
-		val := rdf.NewResource(*t.Ident)
-		return RuleTerm{Kind: TermConstant, Value: val}
+		return iriTerm(*t.Ident, prefixes) // always an error
 	}
 }
 
@@ -108,17 +154,14 @@ type rlFunctor struct {
 	Ident  *string `parser:"| @Ident"`
 }
 
-func (f *rlFunctor) toRuleTerm() RuleTerm {
+func (f *rlFunctor) toRuleTerm(prefixes map[string]string) (RuleTerm, error) {
 	switch {
 	case f.IRIRef != nil:
-		val := rdf.NewResource(*f.IRIRef)
-		return RuleTerm{Kind: TermConstant, Value: val}
+		return iriTerm(*f.IRIRef, prefixes)
 	case f.PName != nil:
-		val := rdf.NewResource(*f.PName)
-		return RuleTerm{Kind: TermConstant, Value: val}
+		return iriTerm(*f.PName, prefixes)
 	default:
-		val := rdf.NewResource(*f.Ident)
-		return RuleTerm{Kind: TermConstant, Value: val}
+		return iriTerm(*f.Ident, prefixes) // always an error
 	}
 }
 
@@ -145,30 +188,47 @@ type rlAtomAST struct {
 	BareTriple  *rlBareTripleAtom  `parser:"| @@"`
 }
 
-func (a *rlAtomAST) toRuleAtom() RuleAtom {
+func tripleAtom(s, p, o *rlTerm, prefixes map[string]string) (RuleAtom, error) {
+	if p.IRIRef == nil && p.PName == nil && p.Ident == nil {
+		return RuleAtom{}, fmt.Errorf("the predicate of a triple must be an IRI")
+	}
+	if p.Ident != nil && *p.Ident == "a" { // as in Turtle: a stands for rdf:type, but only here
+		rdfType := "<" + _rdf + "type>"
+		p = &rlTerm{IRIRef: &rdfType}
+	}
+	pred, err := p.toRuleTerm(prefixes)
+	if err != nil {
+		return RuleAtom{}, err
+	}
+	args, err := toRuleTerms([]*rlTerm{s, o}, prefixes)
+	return RuleAtom{Kind: AtomTriple, Pred: pred, Args: args}, err
+}
+
+func toRuleTerms(terms []*rlTerm, prefixes map[string]string) ([]RuleTerm, error) {
+	out := make([]RuleTerm, len(terms))
+	for i, t := range terms {
+		term, err := t.toRuleTerm(prefixes)
+		if err != nil {
+			return nil, err
+		}
+		out[i] = term
+	}
+	return out, nil
+}
+
+func (a *rlAtomAST) toRuleAtom(prefixes map[string]string) (RuleAtom, error) {
 	switch {
 	case a.ParenTriple != nil:
-		return RuleAtom{
-			Kind: AtomTriple,
-			Pred: a.ParenTriple.Predicate.toRuleTerm(),
-			Args: []RuleTerm{a.ParenTriple.Subject.toRuleTerm(), a.ParenTriple.Object.toRuleTerm()},
-		}
+		return tripleAtom(a.ParenTriple.Subject, a.ParenTriple.Predicate, a.ParenTriple.Object, prefixes)
 	case a.General != nil:
-		args := make([]RuleTerm, len(a.General.Args))
-		for i, arg := range a.General.Args {
-			args[i] = arg.toRuleTerm()
+		pred, err := a.General.Functor.toRuleTerm(prefixes)
+		if err != nil {
+			return RuleAtom{}, err
 		}
-		return RuleAtom{
-			Kind: AtomGeneral,
-			Pred: a.General.Functor.toRuleTerm(),
-			Args: args,
-		}
+		args, err := toRuleTerms(a.General.Args, prefixes)
+		return RuleAtom{Kind: AtomGeneral, Pred: pred, Args: args}, err
 	default:
-		return RuleAtom{
-			Kind: AtomTriple,
-			Pred: a.BareTriple.Predicate.toRuleTerm(),
-			Args: []RuleTerm{a.BareTriple.Subject.toRuleTerm(), a.BareTriple.Object.toRuleTerm()},
-		}
+		return tripleAtom(a.BareTriple.Subject, a.BareTriple.Predicate, a.BareTriple.Object, prefixes)
 	}
 }
 
@@ -185,12 +245,16 @@ type rlComparison struct {
 	Right *rlTerm `parser:"@@"`
 }
 
-func (c *rlComparison) toRuleComparison() RuleComparison {
+func (c *rlComparison) toRuleComparison(prefixes map[string]string) (RuleComparison, error) {
 	op := CompEqual
 	if c.Op == "!=" {
 		op = CompNotEqual
 	}
-	return RuleComparison{Left: c.Left.toRuleTerm(), Op: op, Right: c.Right.toRuleTerm()}
+	sides, err := toRuleTerms([]*rlTerm{c.Left, c.Right}, prefixes)
+	if err != nil {
+		return RuleComparison{}, err
+	}
+	return RuleComparison{Left: sides[0], Op: op, Right: sides[1]}, nil
 }
 
 // rlBodyItem is one element in a rule body: a negation block, a comparison constraint, or a positive atom.
@@ -204,21 +268,32 @@ type rlBodyAST struct {
 	Items []*rlBodyItem `parser:"@@ { \",\" @@ }"`
 }
 
-func (b *rlBodyAST) toBodyElement() RuleBody {
-	var atoms, negated []RuleAtom
-	var comparisons []RuleComparison
+func (b *rlBodyAST) toBodyElement(prefixes map[string]string) (out RuleBody, err error) {
 	for _, item := range b.Items {
-		if item.Negation != nil {
+		switch {
+		case item.Negation != nil:
 			for _, a := range item.Negation.Atoms {
-				negated = append(negated, a.toRuleAtom())
+				atom, err := a.toRuleAtom(prefixes)
+				if err != nil {
+					return RuleBody{}, err
+				}
+				out.AddNeg(atom)
 			}
-		} else if item.Comparison != nil {
-			comparisons = append(comparisons, item.Comparison.toRuleComparison())
-		} else {
-			atoms = append(atoms, item.Atom.toRuleAtom())
+		case item.Comparison != nil:
+			comparison, err := item.Comparison.toRuleComparison(prefixes)
+			if err != nil {
+				return RuleBody{}, err
+			}
+			out.AddComp(comparison)
+		default:
+			atom, err := item.Atom.toRuleAtom(prefixes)
+			if err != nil {
+				return RuleBody{}, err
+			}
+			out.AddPos(atom)
 		}
 	}
-	return RuleBody{Atoms: atoms, NegatedAtoms: negated, Comparisons: comparisons}
+	return out, nil
 }
 
 type rlRuleTail struct {
@@ -232,8 +307,12 @@ type rlRuleAST struct {
 	Tail    *rlRuleTail `parser:"[ @@ ] \".\""`
 }
 
-func (r *rlRuleAST) toRule() Rule {
-	out := Rule{Head: atomPtr(r.Head.toRuleAtom())}
+func (r *rlRuleAST) toRule(prefixes map[string]string) (Rule, error) {
+	head, err := r.Head.toRuleAtom(prefixes)
+	if err != nil {
+		return Rule{}, err
+	}
+	out := Rule{Head: &head}
 	if r.Stratum != nil {
 		s := strings.TrimSuffix(strings.TrimPrefix(*r.Stratum, "["), "]")
 		if n, err := strconv.Atoi(s); err == nil && n > 0 {
@@ -241,10 +320,10 @@ func (r *rlRuleAST) toRule() Rule {
 		}
 	}
 	if r.Tail == nil {
-		return out
+		return out, nil
 	}
-	out.Body = r.Tail.Body.toBodyElement()
-	return out
+	out.Body, err = r.Tail.Body.toBodyElement(prefixes)
+	return out, err
 }
 
 type rlPrefixDecl struct {
@@ -269,17 +348,6 @@ type rlProgramAST struct {
 	Statements []*rlStatement `parser:"@@*"`
 }
 
-// ParseRule parses a single inference rule from text.
-// The text must contain exactly one complete rule terminated by '.'.
-func ParseRule(s string) (Rule, error) {
-	var ast rlRuleAST
-	err := rlRuleParser.ParseString(s, &ast)
-	if err != nil {
-		return Rule{}, err
-	}
-	return ast.toRule(), nil
-}
-
 // ParseRuleSet parses a complete rule set from text.
 // The text may begin with zero or more PREFIX declarations followed by zero or
 // more rules, each terminated by '.'.
@@ -301,10 +369,13 @@ func ParseRuleSet(s string) (Program, map[string]string, error) {
 			continue
 		}
 
-		rule := stmt.Rule.toRule()
+		rule, err := stmt.Rule.toRule(prefixMap)
+		if err != nil {
+			return Program{}, nil, fmt.Errorf("rule %d: %w", len(result.Rules)+1, err)
+		}
 
 		if !rule.SafetyCheck() {
-			return Program{}, nil, fmt.Errorf("Unsafe rule parsed: %s", rule.StringGeneral(false))
+			return Program{}, nil, fmt.Errorf("rule %d is unsafe: %s", len(result.Rules)+1, rule.StringGeneral(true))
 		}
 
 		result.Rules = append(result.Rules, rule)
